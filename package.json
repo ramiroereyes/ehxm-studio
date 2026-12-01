@@ -1,0 +1,12 @@
+{
+  "name": "ehxm-studio",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": { "dev": "next dev", "build": "next build", "start": "next start" },
+  "dependencies": {
+    "@fal-ai/server-proxy": "1.3.0",
+    "next": "15.5.29",
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
+  }
+}

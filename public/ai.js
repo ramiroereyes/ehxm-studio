@@ -1,0 +1,232 @@
+// EHXM Studio: letra automática y animación de fotos con fal.ai (a través del servidor de la app).
+import { fal } from "/fal.js";
+
+const { S, $, decodeVideo, drawThumbs, refresh } = window.STUDIO;
+
+/* ---------- Código de entrada ---------- */
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (_) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} },
+};
+let pin = store.get("ehxm-pin", "");
+
+async function checkPin(p) {
+  try {
+    const r = await fetch("/api/check?pin=" + encodeURIComponent(p));
+    const j = await r.json();
+    return j;
+  } catch (_) { return { ok: false, offline: true }; }
+}
+function configure() { fal.config({ proxyUrl: "/api/fal/" + encodeURIComponent(pin) }); }
+
+async function gate() {
+  if (pin) {
+    const j = await checkPin(pin);
+    if (j.ok) { configure(); return; }
+    if (j.offline) { configure(); return; }
+  }
+  $("#gate").hidden = false;
+  $("#pinIn").focus();
+  await new Promise(done => {
+    const go = async () => {
+      const p = $("#pinIn").value.trim(); if (!p) return;
+      $("#pinMsg").textContent = "Comprobando…"; $("#pinMsg").className = "status";
+      const j = await checkPin(p);
+      if (j.ok) { pin = p; store.set("ehxm-pin", p); configure(); $("#gate").hidden = true; done(); }
+      else { $("#pinMsg").textContent = j.offline ? "Sin conexión. Revisa el internet." : "Ese código no es. Revisa y vuelve a intentar."; $("#pinMsg").className = "status bad"; }
+    };
+    $("#pinGo").onclick = go;
+    $("#pinIn").onkeydown = e => { if (e.key === "Enter") go(); };
+  });
+}
+
+/* ---------- Gastos ---------- */
+function monthKey() { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); }
+function money(v) { return v.toFixed(2).replace(".", ",") + " USD"; }
+function showSpend() {
+  const sp = store.get("ehxm-spend", {});
+  $("#spend").textContent = "Gastado este mes: " + money(sp[monthKey()] || 0);
+}
+function addSpend(usd) {
+  const sp = store.get("ehxm-spend", {}); const k = monthKey();
+  sp[k] = (sp[k] || 0) + usd; store.set("ehxm-spend", sp); showSpend();
+}
+showSpend();
+
+function errText(err) {
+  const st = err && (err.status || (err.response && err.response.status));
+  if (st === 401) return "El código de la app no es válido. Cierra y vuelve a abrir la app.";
+  if (st === 403 || st === 402) return "Tu cuenta de IA no tiene saldo. Recarga en fal.ai y vuelve a intentar.";
+  if (st === 422) return "La IA no aceptó este archivo. Prueba con otro.";
+  return "Algo falló con la IA. Revisa tu internet y vuelve a intentar.";
+}
+
+/* ---------- Letra automática ---------- */
+function toLrc(chunks) {
+  const out = [];
+  const ts = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = (t % 60).toFixed(2).padStart(5, "0"); return "[" + String(m).padStart(2, "0") + ":" + s + "]"; };
+  for (const c of chunks) {
+    const text = (c.text || "").trim(); if (!text) continue;
+    const [a, b0] = c.timestamp || [0, 0]; const b = b0 || a + 3;
+    const words = text.split(/\s+/);
+    const parts = Math.max(1, Math.ceil(words.length / 8));
+    const per = Math.ceil(words.length / parts);
+    for (let i = 0; i < parts; i++) {
+      const w = words.slice(i * per, (i + 1) * per); if (!w.length) continue;
+      const t = a + (b - a) * (i * per) / words.length;
+      out.push(ts(t) + " " + w.join(" "));
+    }
+  }
+  return out.join("\n");
+}
+$("#autoLyr").addEventListener("click", async () => {
+  const st = $("#autoStatus"), btn = $("#autoLyr");
+  if (!S.audio || !S.audio.file) { st.textContent = "Primero sube tu canción arriba."; st.className = "status warn"; return; }
+  btn.disabled = true;
+  try {
+    st.textContent = "Subiendo la canción…"; st.className = "status";
+    const url = await fal.storage.upload(S.audio.file);
+    st.textContent = "Escuchando la canción y escribiendo la letra… (tarda 1 o 2 minutos)";
+    const res = await fal.subscribe("fal-ai/whisper", {
+      input: { audio_url: url, task: "transcribe", language: "es", chunk_level: "segment" },
+      pollInterval: 3000,
+    });
+    const chunks = (res.data && res.data.chunks) || [];
+    if (!chunks.length) throw { msg: "vacío" };
+    $("#lyrics").value = toLrc(chunks);
+    $("#lyrEx").hidden = true;
+    addSpend(0.02);
+    refresh();
+    st.textContent = "Letra lista con sus tiempos. Revisa las palabras y corrige lo que haga falta."; st.className = "status ok";
+  } catch (err) {
+    st.textContent = err && err.msg === "vacío" ? "No se entendió la voz. Prueba con otra versión del audio o pega la letra." : errText(err);
+    st.className = "status bad";
+  }
+  btn.disabled = false;
+});
+
+/* ---------- Animar foto ---------- */
+let pick = -1;
+function photos() { return S.images.map((im, i) => ({ im, i })).filter(x => !x.im.video); }
+window.onThumbs = () => {
+  const box = $("#animPick"); box.textContent = "";
+  const list = photos();
+  if (!list.some(x => x.i === pick)) pick = list.length ? list[0].i : -1;
+  $("#animPickHint").textContent = list.length ? "Toca la foto que quieres animar." : "Primero sube una foto en el paso 1.";
+  for (const { im, i } of list) {
+    const b = document.createElement("button");
+    b.className = "thumb"; b.style.padding = "0"; b.style.cursor = "pointer";
+    b.style.outline = i === pick ? "3px solid var(--pink)" : "none";
+    b.setAttribute("aria-label", "Animar " + im.name);
+    const img = document.createElement("img"); img.src = im.thumb; img.alt = "";
+    b.append(img); b.onclick = () => { pick = i; window.onThumbs(); };
+    box.append(b);
+  }
+};
+window.onThumbs();
+
+const MODELS = {
+  fast: { id: "fal-ai/minimax/hailuo-02/standard/image-to-video", cost: 0.27, secs: 6, input: { duration: "6", resolution: "768P", prompt_optimizer: true } },
+  hq:   { id: "fal-ai/kling-video/v2.5-turbo/pro/image-to-video", cost: 0.35, secs: 5, input: { duration: "5", negative_prompt: "blur, distort, low quality, deformed hands, extra fingers, text, watermark" } },
+  hq10: { id: "fal-ai/kling-video/v2.5-turbo/pro/image-to-video", cost: 0.70, secs: 10, input: { duration: "10", negative_prompt: "blur, distort, low quality, deformed hands, extra fingers, text, watermark" } },
+};
+
+$("#animChips").addEventListener("click", e => {
+  const b = e.target.closest(".chip"); if (!b) return;
+  b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  buildPrompt();
+});
+$("#animDesc").addEventListener("input", buildPrompt);
+function buildPrompt() {
+  const acts = [...document.querySelectorAll("#animChips .chip[aria-pressed=true]")].map(b => b.dataset.en);
+  const free = $("#animDesc").value.trim();
+  const mood = S.pal === "csr" ? "cosmic night mood, violet and cyan light, soft stars" : "dreamy ethereal haze, pink and cyan neon glow";
+  const p = "Animate this exact photo. Keep the same person, face, body, clothes and background. " +
+    (acts.length ? "The person " + acts.join(", and ") + ". " : "") +
+    (free ? "Direction (in Spanish): " + free + ". " : "") +
+    "Realistic natural motion in time with a slow reggaeton beat, about 95 BPM. " + mood +
+    ". Subtle cinematic camera, stable framing. No text, no extra people, no morphing.";
+  $("#animOut").value = p; return p;
+}
+buildPrompt();
+
+async function photoBlob(im) {
+  const c = im.bmp, k = Math.min(1, 1600 / Math.max(c.width, c.height));
+  const o = document.createElement("canvas"); o.width = Math.round(c.width * k); o.height = Math.round(c.height * k);
+  o.getContext("2d").drawImage(c, 0, 0, o.width, o.height);
+  return await new Promise(res => o.toBlob(b => res(b), "image/jpeg", .9));
+}
+async function addClip(url, name) {
+  const r = await fetch(url); if (!r.ok) throw new Error("dl");
+  const blob = await r.blob();
+  const file = new File([blob], name + ".mp4", { type: "video/mp4" });
+  const it = await decodeVideo(file); it.file = file; it.name = name;
+  S.images.push(it); drawThumbs(); refresh();
+}
+
+function renderClips() {
+  const box = $("#myClips"); box.textContent = "";
+  const clips = store.get("ehxm-clips", []);
+  if (!clips.length) return;
+  const h = document.createElement("p"); h.className = "hint"; h.style.width = "100%"; h.style.margin = "0";
+  h.textContent = "Tus clips animados (toca uno para añadirlo otra vez al video):"; box.append(h);
+  clips.slice(-12).reverse().forEach(c => {
+    const b = document.createElement("button"); b.className = "chip"; b.textContent = c.label;
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = "Añadiendo…";
+      try { await addClip(c.url, c.label); b.textContent = "Añadido"; }
+      catch (_) { b.textContent = "Ya no está disponible"; }
+    };
+    box.append(b);
+  });
+}
+renderClips();
+
+let busy = false;
+$("#animGo").addEventListener("click", async () => {
+  if (busy) return;
+  const st = $("#animStatus");
+  const im = S.images[pick];
+  if (!im || im.video) { st.textContent = "Primero sube una foto en el paso 1 y tócala aquí arriba."; st.className = "status warn"; return; }
+  const prompt = buildPrompt();
+  if (!document.querySelector("#animChips .chip[aria-pressed=true]") && !$("#animDesc").value.trim()) {
+    st.textContent = "Di qué debe pasar: escribe algo o toca uno de los botones."; st.className = "status warn"; return;
+  }
+  const m = MODELS[$("#animQ").value];
+  busy = true; $("#animGo").disabled = true; $("#animBar").hidden = false; $("#animFill").style.width = "3%";
+  const t0 = Date.now();
+  const tick = setInterval(() => { const p = Math.min(95, (Date.now() - t0) / 1000 / 150 * 100); $("#animFill").style.width = p + "%"; }, 1000);
+  try {
+    st.textContent = "Subiendo la foto…"; st.className = "status";
+    const imageUrl = await fal.storage.upload(new File([await photoBlob(im)], "foto.jpg", { type: "image/jpeg" }));
+    st.textContent = "Animando tu foto… tarda de 1 a 4 minutos. No cierres la app.";
+    const res = await fal.subscribe(m.id, {
+      input: { prompt, image_url: imageUrl, ...m.input },
+      pollInterval: 4000,
+      onQueueUpdate(u) {
+        if (u.status === "IN_QUEUE") st.textContent = "En fila para animar" + (u.queue_position ? " (puesto " + (u.queue_position + 1) + ")" : "") + "… No cierres la app.";
+        else if (u.status === "IN_PROGRESS") st.textContent = "Animando tu foto… tarda de 1 a 4 minutos. No cierres la app.";
+      },
+    });
+    const url = res.data && res.data.video && res.data.video.url;
+    if (!url) throw { msg: "sin video" };
+    addSpend(m.cost);
+    const n = store.get("ehxm-clips", []).length + 1;
+    const label = "Clip " + n + " (" + m.secs + " s)";
+    const clips = store.get("ehxm-clips", []); clips.push({ url, label, cost: m.cost, at: Date.now() }); store.set("ehxm-clips", clips);
+    st.textContent = "Clip listo. Lo estoy añadiendo a tu video…";
+    try { await addClip(url, label); st.textContent = "Clip añadido a tu video. Míralo en la vista previa."; st.className = "status ok"; }
+    catch (_) {
+      st.textContent = "El clip está listo pero no pude añadirlo solo. Ábrelo aquí, descárgalo y súbelo en el paso 1: " + url; st.className = "status warn";
+    }
+    renderClips();
+  } catch (err) {
+    st.textContent = err && err.msg === "sin video" ? "La IA no devolvió el clip. Prueba otra vez." : errText(err);
+    st.className = "status bad";
+  }
+  clearInterval(tick); $("#animFill").style.width = "100%";
+  setTimeout(() => { $("#animBar").hidden = true; }, 800);
+  busy = false; $("#animGo").disabled = false;
+});
+
+gate();
