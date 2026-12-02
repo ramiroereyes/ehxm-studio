@@ -124,7 +124,8 @@ body{margin:0}img{max-width:100%}
         <div class="result" id="result" hidden>
           <video id="outVideo" controls playsinline></video>
           <div class="row" style="margin-top:10px">
-            <button class="btn big" id="dlBtn">Guardar o compartir video</button>
+            <button class="btn big" id="shareBtn">Subir a YouTube, Instagram o TikTok</button>
+            <button class="btn" id="dlBtn">Guardar en el teléfono</button>
           </div>
           <p class="hint" id="dlHint"></p>
         </div>
@@ -991,15 +992,24 @@ document.addEventListener("visibilitychange", () => {
 });
 
 function slug(s){ return (s || "video").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "video"; }
-$("#dlBtn").addEventListener("click", async () => {
-  if (!outBlob) return;
+function outFile(){
   const name = `${slug($("#artistIn").value)}-${slug($("#titleIn").value)}-${recFmt.name}.${outExt}`;
-  const file = new File([outBlob], name, { type:recFmt.mime });
+  return new File([outBlob], name, { type:recFmt.mime });
+}
+$("#shareBtn").addEventListener("click", async () => {
+  if (!outBlob) return;
+  const file = outFile();
   if (navigator.canShare && navigator.canShare({ files:[file] })){
-    try { await navigator.share({ files:[file], title:name }); $("#dlHint").textContent = "Listo."; return; } catch (err){ if (err && err.name === "AbortError") return; }
+    try { await navigator.share({ files:[file], title:file.name }); $("#dlHint").textContent = "Listo."; return; }
+    catch (err){ if (err && err.name === "AbortError") return; }
   }
-  const a = document.createElement("a"); a.href = URL.createObjectURL(outBlob); a.download = name; document.body.append(a); a.click(); a.remove();
-  $("#dlHint").textContent = "Descargado como " + name + ". Búscalo en la carpeta Descargas.";
+  $("#dlHint").textContent = "Este teléfono no deja compartir directo. Toca Guardar en el teléfono y luego súbelo desde YouTube.";
+});
+$("#dlBtn").addEventListener("click", () => {
+  if (!outBlob) return;
+  const file = outFile();
+  const a = document.createElement("a"); a.href = URL.createObjectURL(outBlob); a.download = file.name; document.body.append(a); a.click(); a.remove();
+  $("#dlHint").textContent = "Guardado como " + file.name + " en la carpeta Descargas (Mis archivos > Descargas).";
 });
 
 window.STUDIO = { S, $, decodeVideo, drawThumbs, refresh, mmss };
