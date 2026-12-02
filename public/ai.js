@@ -62,19 +62,35 @@ function errText(err) {
 }
 
 /* ---------- Letra automática ---------- */
+const ts = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = (t % 60).toFixed(2).padStart(5, "0"); return "[" + String(m).padStart(2, "0") + ":" + s + "]"; };
+// Con tiempos por palabra: cada línea empieza justo cuando se canta su primera palabra.
+function wordsToLrc(chunks) {
+  const out = []; let line = [], start = 0, lastEnd = -1;
+  const flush = () => { if (line.length) out.push(ts(start) + " " + line.join(" ")); line = []; };
+  for (const c of chunks) {
+    const w = (c.text || "").trim(); if (!w) continue;
+    const [a, b] = c.timestamp || [lastEnd, lastEnd];
+    const gap = lastEnd >= 0 && a != null ? a - lastEnd : 0;
+    if (line.length && (gap > 0.6 || line.length >= 7 || (/[.,;:!?]$/.test(line[line.length - 1]) && line.length >= 3))) flush();
+    if (!line.length) start = a != null ? a : lastEnd;
+    line.push(w); lastEnd = b != null ? b : (a != null ? a : lastEnd);
+  }
+  flush();
+  return out.join("\n");
+}
 function toLrc(chunks) {
+  const words = chunks.reduce((n, c) => n + (c.text || "").trim().split(/\s+/).length, 0);
+  if (words / chunks.length <= 2) return wordsToLrc(chunks);
   const out = [];
-  const ts = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = (t % 60).toFixed(2).padStart(5, "0"); return "[" + String(m).padStart(2, "0") + ":" + s + "]"; };
   for (const c of chunks) {
     const text = (c.text || "").trim(); if (!text) continue;
     const [a, b0] = c.timestamp || [0, 0]; const b = b0 || a + 3;
-    const words = text.split(/\s+/);
-    const parts = Math.max(1, Math.ceil(words.length / 8));
-    const per = Math.ceil(words.length / parts);
+    const ws = text.split(/\s+/);
+    const parts = Math.max(1, Math.ceil(ws.length / 8));
+    const per = Math.ceil(ws.length / parts);
     for (let i = 0; i < parts; i++) {
-      const w = words.slice(i * per, (i + 1) * per); if (!w.length) continue;
-      const t = a + (b - a) * (i * per) / words.length;
-      out.push(ts(t) + " " + w.join(" "));
+      const w = ws.slice(i * per, (i + 1) * per); if (!w.length) continue;
+      out.push(ts(a + (b - a) * (i * per) / ws.length) + " " + w.join(" "));
     }
   }
   return out.join("\n");
@@ -88,7 +104,7 @@ $("#autoLyr").addEventListener("click", async () => {
     const url = await fal.storage.upload(S.audio.file);
     st.textContent = "Escuchando la canción y escribiendo la letra… (tarda 1 o 2 minutos)";
     const res = await fal.subscribe("fal-ai/whisper", {
-      input: { audio_url: url, task: "transcribe", language: "es", chunk_level: "segment" },
+      input: { audio_url: url, task: "transcribe", language: "es", chunk_level: "word" },
       pollInterval: 3000,
     });
     const chunks = (res.data && res.data.chunks) || [];
@@ -97,7 +113,7 @@ $("#autoLyr").addEventListener("click", async () => {
     $("#lyrEx").hidden = true;
     addSpend(0.02);
     refresh();
-    st.textContent = "Letra lista con sus tiempos. Revisa las palabras y corrige lo que haga falta."; st.className = "status ok";
+    st.textContent = "Letra lista con sus tiempos. Revisa las palabras. Si va adelantada o atrasada, usa Mover la letra."; st.className = "status ok";
   } catch (err) {
     st.textContent = err && err.msg === "vacío" ? "No se entendió la voz. Prueba con otra versión del audio o pega la letra." : errText(err);
     st.className = "status bad";

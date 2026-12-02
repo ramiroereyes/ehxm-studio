@@ -154,6 +154,10 @@ body{margin:0}img{max-width:100%}
           <button class="btn" id="syncBtn">Marcar tiempos</button>
           <button class="btn" id="clearTimes">Quitar tiempos</button>
         </div>
+        <label class="f" for="lyrOff">Mover la letra: <b id="lyrOffLbl">0,0 s</b>
+          <input type="range" id="lyrOff" min="-4" max="4" step="0.1" value="0" style="accent-color:var(--pink)">
+        </label>
+        <p class="hint" style="margin-top:-6px">Si la letra sale antes que la voz, mueve hacia la derecha. Si sale tarde, hacia la izquierda.</p>
         <div class="sync" id="syncBox" hidden>
           <span class="count" id="syncCount"></span>
           <div class="now" id="syncNow"></div>
@@ -449,6 +453,8 @@ function lyricLines(){
     const step = (b - a) / all.length;
     lines = all.map((l, i) => ({ t:a + i * step, text:l.text }));
   }
+  const off = parseFloat($("#lyrOff").value) || 0;
+  if (off) lines.forEach(l => { l.t += off; });
   lines.forEach((l, i) => { const nx = lines[i + 1]; l.end = nx ? Math.min(nx.t, l.t + 8) : l.t + 6; });
   return lines;
 }
@@ -478,7 +484,9 @@ function mmss(t){ t = Math.max(0, t); const m = Math.floor(t / 60), s = Math.flo
 let clock = null; // {from, until, t0, audio}
 function now(){
   if (!clock) return S.pos;
-  return clock.from + (clock.audio ? actx.currentTime - clock.t0 : (performance.now() - clock.t0) / 1000);
+  // Al escuchar (no al grabar), restar el retraso de salida del altavoz para que la letra no se adelante.
+  const lat = clock.audio && !S.recording ? (actx.outputLatency || actx.baseLatency || 0) : 0;
+  return clock.from + (clock.audio ? actx.currentTime - clock.t0 - lat : (performance.now() - clock.t0) / 1000);
 }
 function startPlayback(from, until, opts = {}){
   stopPlayback();
@@ -862,6 +870,10 @@ $("#quality").addEventListener("change", e => { S.quality = +e.target.value; ref
 $("#fontIn").addEventListener("change", e => { S.font = e.target.value; document.fonts && document.fonts.load(`${fontWeight(S.font)} 64px "${S.font}"`); });
 ["#startIn", "#lenIn", "#fullIn", "#titleIn", "#artistIn", "#showLyr", "#karaoke", "#showTitle"].forEach(id => $(id).addEventListener("input", refresh));
 $("#fullIn").addEventListener("change", refresh);
+try { const o = localStorage.getItem("ehxm-lyr-off"); if (o !== null) $("#lyrOff").value = o; } catch (_) {}
+function showOff(){ const v = parseFloat($("#lyrOff").value) || 0; $("#lyrOffLbl").textContent = (v > 0 ? "+" : "") + v.toFixed(1).replace(".", ",") + " s"; }
+showOff();
+$("#lyrOff").addEventListener("input", () => { showOff(); try { localStorage.setItem("ehxm-lyr-off", $("#lyrOff").value); } catch (_) {} refresh(); });
 
 $("#playBtn").addEventListener("click", () => {
   if (S.recording || S.syncing) return;
