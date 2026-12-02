@@ -943,17 +943,26 @@ function pickMime(){
   for (const m of c) if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
   return "";
 }
+function within(pr, ms){ return Promise.race([Promise.resolve(pr).catch(() => {}), new Promise(r => setTimeout(r, ms))]); }
+let recBusy = false;
 $("#recBtn").addEventListener("click", async () => {
   if (S.recording){ finishRecording(true); return; }
-  if (S.syncing) return;
+  if (recBusy) return;
+  if (S.syncing){ try { endSync(); } catch (_) { S.syncing = false; } }
+  recBusy = true; setStatus("Preparando la grabación…", "warn");
+  try { await startRecording(); }
+  catch (err){ S.recording = false; setStatus("No se pudo grabar: " + ((err && err.message) || err) + ". Manda una foto de este mensaje.", "bad"); }
+  finally { recBusy = false; }
+});
+async function startRecording(){
   if (!window.MediaRecorder || !cv.captureStream){ setStatus("Este navegador no puede grabar video. Usa Chrome o Edge en una computadora.", "bad"); return; }
-  if (document.fonts){ try { await document.fonts.load(`${fontWeight(S.font)} 64px "${S.font}"`); await document.fonts.load('700 40px "Unbounded"'); } catch (_) {} }
+  if (document.fonts) await within(Promise.all([document.fonts.load(`${fontWeight(S.font)} 64px "${S.font}"`), document.fonts.load('700 40px "Unbounded"')]), 2000);
   applySize();
   const f = fmt(), { s, d } = clip();
   const withAudio = !!S.audio && !f.noAudio;
   const vs = cv.captureStream(30);
   const tracks = [...vs.getVideoTracks()];
-  if (S.audio){ ensureCtx(); await actx.resume(); }
+  if (S.audio){ ensureCtx(); await within(actx.resume(), 2000); }
   if (withAudio) tracks.push(...recDest.stream.getAudioTracks());
   const mime = pickMime();
   outExt = mime.includes("mp4") ? "mp4" : "webm";
@@ -977,7 +986,7 @@ $("#recBtn").addEventListener("click", async () => {
   setStatus(`Grabando ${mmss(d)} en tiempo real. No cambies de pestaña ni minimices la ventana.`, "warn");
   S.pos = s; rec.start(1000);
   startPlayback(s, s + d, { mute:!$("#listen").checked });
-});
+}
 function finishRecording(cancel){
   if (!S.recording) return;
   S.recording = false; stopPlayback();
