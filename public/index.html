@@ -967,7 +967,7 @@ async function startRecording(){
   const mime = pickMime();
   outExt = mime.includes("mp4") ? "mp4" : "webm";
   try {
-    rec = new MediaRecorder(new MediaStream(tracks), { mimeType:mime || undefined, videoBitsPerSecond:cv.width * cv.height > 1.5e6 ? 12e6 : 7e6, audioBitsPerSecond:192000 });
+    rec = new MediaRecorder(new MediaStream(tracks), { mimeType:mime || undefined, videoBitsPerSecond:cv.width * cv.height > 1.5e6 ? 5e6 : 3.5e6, audioBitsPerSecond:192000 });
   } catch (err){ setStatus("No se pudo iniciar la grabación en este navegador.", "bad"); return; }
   chunks = []; recFmt = { name:f.name, mime:(mime || "video/webm").split(";")[0] };
   rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
@@ -1008,11 +1008,12 @@ function outFile(){
 $("#shareBtn").addEventListener("click", async () => {
   if (!outBlob) return;
   const file = outFile();
+  let why = "no-share";
   if (navigator.canShare && navigator.canShare({ files:[file] })){
     try { await navigator.share({ files:[file], title:file.name }); $("#dlHint").textContent = "Listo."; return; }
-    catch (err){ if (err && err.name === "AbortError") return; }
-  }
-  $("#dlHint").textContent = "Este teléfono no deja compartir directo. Toca Guardar en el teléfono y luego súbelo desde YouTube.";
+    catch (err){ if (err && err.name === "AbortError") return; why = (err && err.name) || "error"; }
+  } else if (navigator.share) why = "no-files";
+  $("#dlHint").textContent = "No se pudo mandar directo (" + why + "). Toca Guardar en el teléfono. Luego abre YouTube, toca + , Subir video, y elige el video de la carpeta Descargas.";
 });
 $("#dlBtn").addEventListener("click", () => {
   if (!outBlob) return;
