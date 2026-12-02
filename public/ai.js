@@ -33,7 +33,7 @@ async function gate() {
       $("#pinMsg").textContent = "Comprobando…"; $("#pinMsg").className = "status";
       const j = await checkPin(p);
       if (j.ok) { pin = p; store.set("ehxm-pin", p); configure(); $("#gate").hidden = true; done(); }
-      else { $("#pinMsg").textContent = j.offline ? "Sin conexión. Revisa el internet." : j.setup === false ? "Falta guardar el código (APP_PIN) en Vercel y volver a publicar." : "Ese código no es. Revisa y vuelve a intentar."; $("#pinMsg").className = "status bad"; }
+      else { $("#pinMsg").textContent = j.offline ? "Sin conexión. Revisa el internet." : j.setup === false ? "Falta la clave de fal.ai en Vercel." : "Ese código no es. Revisa y vuelve a intentar."; $("#pinMsg").className = "status bad"; }
     };
     $("#pinGo").onclick = go;
     $("#pinIn").onkeydown = e => { if (e.key === "Enter") go(); };

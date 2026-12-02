@@ -1,4 +1,5 @@
 import { createRouteHandler } from "@fal-ai/server-proxy/nextjs";
+import { expectedPin } from "../../../../lib/pin";
 
 // Solo estos modelos se pueden usar desde la app.
 const proxy = createRouteHandler({
@@ -11,7 +12,8 @@ const proxy = createRouteHandler({
 
 async function guard(request, context, method) {
   const { pin } = await context.params;
-  if (!process.env.APP_PIN || pin !== process.env.APP_PIN) {
+  const want = expectedPin();
+  if (!want || decodeURIComponent(pin).trim() !== want) {
     return Response.json({ error: "Código incorrecto" }, { status: 401 });
   }
   return proxy[method](request);
