@@ -164,6 +164,12 @@ async function addClip(url, name) {
   S.images.push(it); drawThumbs(); refresh();
 }
 
+function dlLink(url, text) {
+  const a = document.createElement("a");
+  a.href = url; a.target = "_blank"; a.rel = "noopener"; a.className = "chip"; a.textContent = "⬇ " + text;
+  a.style.textDecoration = "none"; a.style.color = "var(--cyan)";
+  return a;
+}
 function renderClips() {
   const box = $("#myClips"); box.textContent = "";
   const clips = store.get("ehxm-clips", []);
@@ -177,7 +183,7 @@ function renderClips() {
       try { await addClip(c.url, c.label); b.textContent = "Añadido"; }
       catch (_) { b.textContent = "Ya no está disponible"; }
     };
-    box.append(b);
+    box.append(b, dlLink(c.url, "Descargar " + c.label.toLowerCase()));
   });
 }
 renderClips();
@@ -215,9 +221,9 @@ $("#animGo").addEventListener("click", async () => {
     const label = "Clip " + n + " (" + m.secs + " s)";
     const clips = store.get("ehxm-clips", []); clips.push({ url, label, cost: m.cost, at: Date.now() }); store.set("ehxm-clips", clips);
     st.textContent = "Clip listo. Lo estoy añadiendo a tu video…";
-    try { await addClip(url, label); st.textContent = "Clip añadido a tu video. Míralo en la vista previa."; st.className = "status ok"; }
+    try { await addClip(url, label); st.textContent = "Clip añadido a tu video. Para guardarlo en tu teléfono, toca Descargar abajo."; st.className = "status ok"; }
     catch (_) {
-      st.textContent = "El clip está listo pero no pude añadirlo solo. Ábrelo aquí, descárgalo y súbelo en el paso 1: " + url; st.className = "status warn";
+      st.textContent = "El clip está listo pero no pude añadirlo solo. Descárgalo abajo y súbelo en el paso 1."; st.className = "status warn";
     }
     renderClips();
   } catch (err) {
@@ -228,5 +234,16 @@ $("#animGo").addEventListener("click", async () => {
   setTimeout(() => { $("#animBar").hidden = true; }, 800);
   busy = false; $("#animGo").disabled = false;
 });
+
+/* ---------- Aviso si se abre dentro de otra app ---------- */
+(() => {
+  const ua = navigator.userAgent || "";
+  const inApp = /; wv\)|FBAN|FBAV|Instagram|Line\/|Claude/i.test(ua);
+  if (!inApp) return;
+  const d = document.createElement("div");
+  d.className = "card"; d.style.borderColor = "var(--warn)";
+  d.innerHTML = '<p class="status warn" style="margin:0"><b>Abre esta app en Chrome.</b> Aquí dentro el teléfono no deja guardar tus videos. Toca ⋮ arriba y luego <b>Abrir en Chrome</b>.</p>';
+  document.querySelector(".wrap").prepend(d);
+})();
 
 gate();
