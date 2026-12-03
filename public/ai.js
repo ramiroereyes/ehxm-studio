@@ -124,8 +124,9 @@ function heardWords(chunks) {
 function pastedLines() {
   if (!$("#lyrEx").hidden) return null;
   const raw = $("#lyrics").value.split("\n").map(l => l.trim()).filter(Boolean);
-  if (raw.some(l => /^\[\d+:\d/.test(l))) return null;               // ya tiene tiempos
-  const lines = raw.filter(l => !/^[\[(].*[\])]$/.test(l));           // quita [Verse 1], (Coro)…
+  const timed = raw.filter(l => /^\[\d+:\d/.test(l)).length;
+  if (timed && timed >= raw.length * 0.8) return null;               // ya tiene tiempos
+  const lines = raw.map(l => l.replace(/^\[\d+:[\d.]+\]\s*/, "")).filter(l => l && !GHOST.test(l)).filter(l => !/^[\[(].*[\])]$/.test(l));           // quita [Verse 1], (Coro)…
   return lines.length >= 2 ? lines : null;
 }
 function alignLines(lines, heard) {
