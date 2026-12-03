@@ -150,6 +150,9 @@ body{margin:0}img{max-width:100%}
         <textarea id="lyrics" spellcheck="false"></textarea>
         <p class="status" id="autoStatus"></p>
         <p class="hint">Toca <b>Sacar letra del audio</b> y la letra sale sola con sus tiempos (cuesta unos 1 a 2 centavos). Si alguna palabra sale mal, corrígela aquí. También puedes pegar la letra de Suno: las etiquetas como <code>[Coro]</code> se ignoran. Sin tiempos, las líneas se reparten solas. Para que caigan justo con la voz, pulsa <b>Marcar tiempos</b> y toca Espacio al empezar cada línea. También acepta formato LRC: <code>[01:12.50] texto</code>.</p>
+        <label class="f" for="lyrLang">Idioma de la canción
+          <select id="lyrLang"><option value="">Que lo detecte solo</option><option value="es">Español</option><option value="en">Inglés</option><option value="pt">Portugués</option></select>
+        </label>
         <div class="row">
           <button class="btn big" id="autoLyr">Sacar letra del audio</button>
           <button class="btn" id="syncBtn">Marcar tiempos</button>

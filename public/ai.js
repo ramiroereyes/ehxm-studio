@@ -95,6 +95,10 @@ function toLrc(chunks) {
   }
   return out.join("\n");
 }
+// Frases que la IA inventa cuando solo oye música (no son la letra).
+const GHOST = /suscr[ií]be|subscribe|subt[ií]tulos|amara\.org|gracias por ver|thanks? (you )?for watching|like and subscribe|dale like|activa la campanita|^m[uú]sica$|^\[?(m[uú]sica|music|aplausos|applause)\]?$|^(\.|…)+$/i;
+try { const v = localStorage.getItem("ehxm-lyr-lang"); if (v != null) $("#lyrLang").value = v; } catch (_) {}
+$("#lyrLang").addEventListener("change", () => { try { localStorage.setItem("ehxm-lyr-lang", $("#lyrLang").value); } catch (_) {} });
 $("#autoLyr").addEventListener("click", async () => {
   const st = $("#autoStatus"), btn = $("#autoLyr");
   if (!S.audio || !S.audio.file) { st.textContent = "Primero sube tu canción arriba."; st.className = "status warn"; return; }
@@ -104,18 +108,20 @@ $("#autoLyr").addEventListener("click", async () => {
     const url = await fal.storage.upload(S.audio.file);
     st.textContent = "Escuchando la canción y escribiendo la letra… (tarda 1 o 2 minutos)";
     const res = await fal.subscribe("fal-ai/whisper", {
-      input: { audio_url: url, task: "transcribe", language: "es", chunk_level: "word" },
+      input: Object.assign({ audio_url: url, task: "transcribe", chunk_level: "word" }, $("#lyrLang").value ? { language: $("#lyrLang").value } : {}),
       pollInterval: 3000,
     });
     const chunks = (res.data && res.data.chunks) || [];
-    if (!chunks.length) throw { msg: "vacío" };
-    $("#lyrics").value = toLrc(chunks);
+    const lines = chunks.length ? toLrc(chunks).split("\n").filter(l => !GHOST.test(l.replace(/^\[[^\]]*\]\s*/, "").trim())) : [];
+    const realWords = lines.reduce((n, l) => n + l.replace(/^\[[^\]]*\]\s*/, "").split(/\s+/).filter(Boolean).length, 0);
+    if (realWords < 4) throw { msg: "vacío" };
+    $("#lyrics").value = lines.join("\n");
     $("#lyrEx").hidden = true;
     addSpend(0.02);
     refresh();
     st.textContent = "Letra lista con sus tiempos. Revisa las palabras. Si va adelantada o atrasada, usa Mover la letra."; st.className = "status ok";
   } catch (err) {
-    st.textContent = err && err.msg === "vacío" ? "No se entendió la voz. Prueba con otra versión del audio o pega la letra." : errText(err);
+    st.textContent = err && err.msg === "vacío" ? "No se oyó la voz bien: la música está muy fuerte o el idioma no es el elegido. Elige el idioma correcto arriba y prueba otra vez, o pega la letra aquí." : errText(err);
     st.className = "status bad";
   }
   btn.disabled = false;
