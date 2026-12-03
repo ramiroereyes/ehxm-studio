@@ -149,7 +149,7 @@ body{margin:0}img{max-width:100%}
         <label class="f" for="lyrics">Letra o texto <span id="lyrEx" class="tag" style="align-self:flex-start">Ejemplo: cámbialo por tu letra</span></label>
         <textarea id="lyrics" spellcheck="false"></textarea>
         <p class="status" id="autoStatus"></p>
-        <p class="hint">Toca <b>Sacar letra del audio</b> y la letra sale sola con sus tiempos (cuesta unos 5 a 15 centavos). <b>Si ya pegaste tu letra</b>, ese mismo botón la pone al ritmo de la voz sin cambiar tus palabras. Con el cuadro vacío, la escribe la IA. Si alguna palabra sale mal, corrígela aquí. También puedes pegar la letra de Suno: las etiquetas como <code>[Coro]</code> se ignoran. Sin tiempos, las líneas se reparten solas. Para que caigan justo con la voz, pulsa <b>Marcar tiempos</b> y toca Espacio al empezar cada línea. También acepta formato LRC: <code>[01:12.50] texto</code>.</p>
+        <p class="hint">Toca <b>Sacar letra del audio</b> y la letra sale sola con sus tiempos (cuesta unos 5 a 15 centavos). <b>Si ya pegaste tu letra</b>, ese mismo botón la pone al ritmo de la voz sin cambiar tus palabras. Con el cuadro vacío, la escribe la IA. Si alguna palabra sale mal, corrígela aquí. También puedes pegar la letra de Suno: las etiquetas como <code>[Coro]</code> se ignoran. Sin tiempos, las líneas se reparten solas. Para que caigan justo con la voz, pulsa <b>Marcar tiempos</b> y toca Espacio al empezar cada línea. También acepta formato LRC: <code>[01:12.50] texto</code>. Una línea solo con el tiempo, como <code>[01:20.00]</code>, marca dónde termina de cantarse la línea anterior: no la borres. <b>Si el coro se repite, escríbelo cada vez que se canta.</b></p>
         <label class="f" for="lyrLang">Idioma de la canción
           <select id="lyrLang"><option value="">Que lo detecte solo</option><option value="es">Español</option><option value="en">Inglés</option><option value="pt">Portugués</option></select>
         </label>
@@ -469,8 +469,22 @@ function lyricLines(){
   }
   const off = parseFloat($("#lyrOff").value) || 0;
   if (off) lines.forEach(l => { l.t += off; });
-  lines.forEach((l, i) => { const nx = lines[i + 1]; l.end = nx ? Math.min(nx.t, l.t + 8) : l.t + 6; });
+  // Una línea solo con el tiempo, como [01:23.40], marca cuándo termina de cantarse la línea anterior.
+  const marks = timed.length ? endMarks().map(m => m + off) : [];
+  lines.forEach((l, i) => {
+    const nx = lines[i + 1];
+    const mk = marks.find(m => m > l.t && (!nx || m <= nx.t));
+    l.end = mk != null ? mk : nx ? Math.min(nx.t, l.t + 12) : l.t + 8;
+  });
   return lines;
+}
+function endMarks(){
+  const out = [];
+  $("#lyrics").value.split(/\r?\n/).forEach(l => {
+    const m = TIME_RE.exec(l);
+    if (m && !m[3].trim()) out.push(+m[1] * 60 + parseFloat(m[2].replace(",", ".")));
+  });
+  return out.sort((a, b) => a - b);
 }
 let LINES = [];
 
