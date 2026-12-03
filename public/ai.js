@@ -124,8 +124,7 @@ function heardWords(chunks) {
 function pastedLines() {
   if (!$("#lyrEx").hidden) return null;
   const raw = $("#lyrics").value.split("\n").map(l => l.trim()).filter(Boolean);
-  const timed = raw.filter(l => /^\[\d+:\d/.test(l)).length;
-  if (timed && timed >= raw.length * 0.8) return null;               // ya tiene tiempos
+  // Siempre se usa el texto del cuadro (con o sin tiempos); solo si está vacío se escribe la letra desde cero.
   const lines = raw.map(l => l.replace(/^\[\d+:[\d.]+\]\s*/, "")).filter(l => l && !GHOST.test(l)).filter(l => !/^[\[(].*[\])]$/.test(l));           // quita [Verse 1], (Coro)…
   return lines.length >= 2 ? lines : null;
 }
