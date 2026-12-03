@@ -99,6 +99,66 @@ function toLrc(chunks) {
 const GHOST = /suscr[ií]be|subscribe|subt[ií]tulos|amara\.org|gracias por ver|thanks? (you )?for watching|like and subscribe|dale like|activa la campanita|^m[uú]sica$|^\[?(m[uú]sica|music|aplausos|applause)\]?$|^(\.|…)+$/i;
 try { const v = localStorage.getItem("ehxm-lyr-lang"); if (v != null) $("#lyrLang").value = v; } catch (_) {}
 $("#lyrLang").addEventListener("change", () => { try { localStorage.setItem("ehxm-lyr-lang", $("#lyrLang").value); } catch (_) {} });
+/* Alinear la letra que pegó el usuario con las palabras que oyó la IA. */
+const norm = w => w.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9ñ]/g, "");
+function lev(a, b) {
+  const m = a.length, n = b.length; if (!m || !n) return Math.max(m, n);
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+}
+function heardWords(chunks) {
+  const out = [];
+  for (const c of chunks) {
+    const ws = (c.text || "").trim().split(/\s+/).filter(Boolean); if (!ws.length) continue;
+    const [a, b0] = c.timestamp || [null, null]; if (a == null) continue;
+    const b = b0 != null ? b0 : a + 0.4 * ws.length;
+    ws.forEach((w, i) => { const n = norm(w); if (n) out.push({ w: n, t: a + (b - a) * i / ws.length }); });
+  }
+  return out;
+}
+function pastedLines() {
+  if (!$("#lyrEx").hidden) return null;
+  const raw = $("#lyrics").value.split("\n").map(l => l.trim()).filter(Boolean);
+  if (raw.some(l => /^\[\d+:\d/.test(l))) return null;               // ya tiene tiempos
+  const lines = raw.filter(l => !/^[\[(].*[\])]$/.test(l));           // quita [Verse 1], (Coro)…
+  return lines.length >= 2 ? lines : null;
+}
+function alignLines(lines, heard) {
+  const T = []; lines.forEach((l, li) => l.split(/\s+/).forEach(w => { const n = norm(w); if (n) T.push({ w: n, li }); }));
+  const m = T.length, n = heard.length, GAP = -0.6;
+  const sim = (a, b) => a === b ? 2 : (Math.max(a.length, b.length) >= 3 && lev(a, b) / Math.max(a.length, b.length) <= 0.34 ? 1.2 : -1);
+  const H = Array.from({ length: m + 1 }, () => new Float32Array(n + 1));
+  const P = Array.from({ length: m + 1 }, () => new Uint8Array(n + 1));
+  for (let i = 1; i <= m; i++) { H[i][0] = i * GAP; P[i][0] = 1; }
+  for (let j = 1; j <= n; j++) { H[0][j] = 0; P[0][j] = 2; }            // ruido al inicio no cuesta
+  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) {
+    const d = H[i - 1][j - 1] + sim(T[i - 1].w, heard[j - 1].w), u = H[i - 1][j] + GAP, l = H[i][j - 1] + (i === m ? 0 : GAP);
+    if (d >= u && d >= l) { H[i][j] = d; P[i][j] = 0; } else if (u >= l) { H[i][j] = u; P[i][j] = 1; } else { H[i][j] = l; P[i][j] = 2; }
+  }
+  const start = new Array(lines.length).fill(null), last = new Array(lines.length).fill(null);
+  let i = m, j = n;
+  while (i > 0 && j > 0) {
+    const p = P[i][j];
+    if (p === 0) { if (sim(T[i - 1].w, heard[j - 1].w) > 0) { const li = T[i - 1].li; start[li] = heard[j - 1].t; if (last[li] == null) last[li] = heard[j - 1].t; } i--; j--; }
+    else if (p === 1) i--; else j--;
+  }
+  const matched = start.filter(v => v != null).length;
+  // Líneas sin coincidencia: repartirlas entre sus vecinas.
+  const total = S.audio && S.audio.dur ? S.audio.dur : (heard.length ? heard[heard.length - 1].t + 2 : 0);
+  for (let k = 0; k < lines.length; k++) if (start[k] == null) {
+    let a = k - 1; while (a >= 0 && start[a] == null) a--;
+    let b = k + 1; while (b < lines.length && start[b] == null) b++;
+    const ta = a >= 0 ? start[a] : 0, tb = b < lines.length ? start[b] : total;
+    for (let q = (a >= 0 ? a : -1) + 1; q < b; q++) start[q] = ta + (tb - ta) * (q - a) / (b - a);
+  }
+  for (let k = 1; k < lines.length; k++) if (start[k] < start[k - 1]) start[k] = start[k - 1] + 0.1;
+  return { lrc: lines.map((l, k) => ts(start[k]) + " " + l).join("\n"), matched };
+}
 $("#autoLyr").addEventListener("click", async () => {
   const st = $("#autoStatus"), btn = $("#autoLyr");
   if (!S.audio || !S.audio.file) { st.textContent = "Primero sube tu canción arriba."; st.className = "status warn"; return; }
@@ -112,6 +172,15 @@ $("#autoLyr").addEventListener("click", async () => {
       pollInterval: 3000,
     });
     const chunks = (res.data && res.data.chunks) || [];
+    const mine = pastedLines();
+    if (mine) {
+      const heard = heardWords(chunks);
+      const { lrc, matched } = alignLines(mine, heard);
+      if (matched < Math.max(2, mine.length * 0.25)) throw { msg: "noalign" };
+      $("#lyrics").value = lrc; addSpend(0.02); refresh();
+      st.textContent = `Tu letra quedó pegada a la música (${matched} de ${mine.length} líneas encontradas en la voz). Dale play para revisar.`; st.className = "status ok";
+      btn.disabled = false; return;
+    }
     const lines = chunks.length ? toLrc(chunks).split("\n").filter(l => !GHOST.test(l.replace(/^\[[^\]]*\]\s*/, "").trim())) : [];
     const realWords = lines.reduce((n, l) => n + l.replace(/^\[[^\]]*\]\s*/, "").split(/\s+/).filter(Boolean).length, 0);
     if (realWords < 4) throw { msg: "vacío" };
@@ -121,7 +190,7 @@ $("#autoLyr").addEventListener("click", async () => {
     refresh();
     st.textContent = "Letra lista con sus tiempos. Revisa las palabras. Si va adelantada o atrasada, usa Mover la letra."; st.className = "status ok";
   } catch (err) {
-    st.textContent = err && err.msg === "vacío" ? "No se oyó la voz bien: la música está muy fuerte o el idioma no es el elegido. Elige el idioma correcto arriba y prueba otra vez, o pega la letra aquí." : errText(err);
+    st.textContent = err && err.msg === "noalign" ? "No pude encontrar tu letra en la voz. Elige el idioma correcto arriba y prueba otra vez, o usa Marcar tiempos." : err && err.msg === "vacío" ? "No se oyó la voz bien: la música está muy fuerte o el idioma no es el elegido. Elige el idioma correcto arriba y prueba otra vez, o pega la letra aquí." : errText(err);
     st.className = "status bad";
   }
   btn.disabled = false;
