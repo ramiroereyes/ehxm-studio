@@ -130,7 +130,7 @@ function pastedLines() {
   return lines.length >= 2 ? lines : null;
 }
 function alignLines(lines, heard) {
-  const T = []; lines.forEach((l, li) => l.split(/\s+/).forEach(w => { const n = norm(w); if (n) T.push({ w: n, li }); }));
+  const T = []; lines.forEach((l, li) => { let k = 0; l.split(/\s+/).forEach(w => { const n = norm(w); if (n) T.push({ w: n, li, k: k++ }); }); });
   const m = T.length, n = heard.length, GAP = -0.6;
   const sim = (a, b) => a === b ? 2 : (Math.max(a.length, b.length) >= 3 && lev(a, b) / Math.max(a.length, b.length) <= 0.34 ? 1.2 : -1);
   const H = Array.from({ length: m + 1 }, () => new Float32Array(n + 1));
@@ -145,7 +145,7 @@ function alignLines(lines, heard) {
   let i = m, j = n;
   while (i > 0 && j > 0) {
     const p = P[i][j];
-    if (p === 0) { if (sim(T[i - 1].w, heard[j - 1].w) > 0) { const li = T[i - 1].li; start[li] = heard[j - 1].t; if (last[li] == null) last[li] = heard[j - 1].t; } i--; j--; }
+    if (p === 0) { if (sim(T[i - 1].w, heard[j - 1].w) > 0) { const li = T[i - 1].li; start[li] = Math.max(0, heard[j - 1].t - 0.3 * T[i - 1].k); if (last[li] == null) last[li] = heard[j - 1].t; } i--; j--; }
     else if (p === 1) i--; else j--;
   }
   const matched = start.filter(v => v != null).length;
@@ -168,8 +168,17 @@ $("#autoLyr").addEventListener("click", async () => {
     st.textContent = "Subiendo la canción…"; st.className = "status";
     const url = await fal.storage.upload(S.audio.file);
     st.textContent = "Escuchando la canción y escribiendo la letra… (tarda 1 o 2 minutos)";
+    // Primero separar la voz de la música: así la IA oye bien las palabras.
+    let voice = url;
+    try {
+      st.textContent = "Separando tu voz de la música… (1 o 2 minutos)";
+      const sep = await fal.subscribe("fal-ai/demucs", { input: { audio_url: url, model: "htdemucs", stems: ["vocals"], output_format: "mp3" }, pollInterval: 3000 });
+      const v = sep.data && sep.data.vocals; if (v && (v.url || typeof v === "string")) voice = v.url || v;
+      addSpend(Math.round(((S.audio && S.audio.dur) || 120) * 0.0007 * 100) / 100);
+    } catch (e) { console.warn("demucs", e); }
+    st.textContent = "Escuchando la voz y buscando cada línea… (1 minuto)";
     const res = await fal.subscribe("fal-ai/whisper", {
-      input: Object.assign({ audio_url: url, task: "transcribe", chunk_level: "word" }, $("#lyrLang").value ? { language: $("#lyrLang").value } : {}),
+      input: Object.assign({ audio_url: voice, task: "transcribe", chunk_level: "word" }, $("#lyrLang").value ? { language: $("#lyrLang").value } : {}),
       pollInterval: 3000,
     });
     const chunks = (res.data && res.data.chunks) || [];

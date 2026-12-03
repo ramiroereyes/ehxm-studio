@@ -149,7 +149,7 @@ body{margin:0}img{max-width:100%}
         <label class="f" for="lyrics">Letra o texto <span id="lyrEx" class="tag" style="align-self:flex-start">Ejemplo: cámbialo por tu letra</span></label>
         <textarea id="lyrics" spellcheck="false"></textarea>
         <p class="status" id="autoStatus"></p>
-        <p class="hint">Toca <b>Sacar letra del audio</b> y la letra sale sola con sus tiempos (cuesta unos 1 a 2 centavos). <b>Si ya pegaste tu letra</b>, ese mismo botón la pone al ritmo de la voz. Si alguna palabra sale mal, corrígela aquí. También puedes pegar la letra de Suno: las etiquetas como <code>[Coro]</code> se ignoran. Sin tiempos, las líneas se reparten solas. Para que caigan justo con la voz, pulsa <b>Marcar tiempos</b> y toca Espacio al empezar cada línea. También acepta formato LRC: <code>[01:12.50] texto</code>.</p>
+        <p class="hint">Toca <b>Sacar letra del audio</b> y la letra sale sola con sus tiempos (cuesta unos 5 a 15 centavos). <b>Si ya pegaste tu letra</b>, ese mismo botón la pone al ritmo de la voz. Si alguna palabra sale mal, corrígela aquí. También puedes pegar la letra de Suno: las etiquetas como <code>[Coro]</code> se ignoran. Sin tiempos, las líneas se reparten solas. Para que caigan justo con la voz, pulsa <b>Marcar tiempos</b> y toca Espacio al empezar cada línea. También acepta formato LRC: <code>[01:12.50] texto</code>.</p>
         <label class="f" for="lyrLang">Idioma de la canción
           <select id="lyrLang"><option value="">Que lo detecte solo</option><option value="es">Español</option><option value="en">Inglés</option><option value="pt">Portugués</option></select>
         </label>
@@ -251,6 +251,14 @@ body{margin:0}img{max-width:100%}
           <button class="chip" data-v="none" aria-pressed="false">Ninguno</button>
         </div>
         <div class="row">
+          <label class="f" for="lyrPos">Dónde va la letra
+            <select id="lyrPos">
+              <option value="">Normal</option>
+              <option value="top">Arriba</option>
+              <option value="mid">En el centro</option>
+              <option value="low">Abajo del todo</option>
+            </select>
+          </label>
           <label class="f" for="fontIn">Letra de los textos
             <select id="fontIn">
               <option value="Unbounded">Unbounded (moderna)</option>
@@ -295,6 +303,8 @@ const S = {
 
 const EXAMPLE = "[Verso]\nLuces de neón en la ventana\nla ciudad respira lento\ntu nombre baila en mi garganta\ny se lo lleva el viento\n\n[Coro]\nBailo solo bajo el cielo rosa\nla noche me da la razón\nsi me buscas, estoy en la costa\ncon el cian en el corazón";
 $("#lyrics").value = EXAMPLE;
+try { const v = localStorage.getItem("ehxm-lyr-pos"); if (v != null) $("#lyrPos").value = v; } catch (_) {}
+$("#lyrPos").addEventListener("change", () => { try { localStorage.setItem("ehxm-lyr-pos", $("#lyrPos").value); } catch (_) {} refresh(); });
 $("#lyrics").addEventListener("input", () => { $("#lyrEx").hidden = true; refresh(); }, { once:false });
 
 /* ---------- Audio ---------- */
@@ -563,6 +573,11 @@ function layout(W, H){
   } else {
     if (cover){ L.cover = { x:W / 2, y:H * .4, s:H * .54 }; L.lyr = { x:W / 2, y:H * .82, w:W * .86, size:H * .052 }; L.circle = { x:W / 2, y:H * .4, r:H * .31 }; }
     else { L.lyr = { x:W / 2, y:H * .74, w:W * .84, size:H * .06 }; L.circle = { x:W / 2, y:H * .38, r:H * .2 }; }
+  }
+  const pos = $("#lyrPos").value;
+  if (pos && !(cover && land)){
+    const half = L.lyr.size * 1.6;
+    L.lyr.y = pos === "top" ? Math.max(H * .16, half + H * .06) : pos === "mid" ? H * .5 : H - Math.max(H * .17, half + H * .1);
   }
   return L;
 }

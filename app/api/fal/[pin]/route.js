@@ -4,7 +4,7 @@ import { expectedPin } from "../../../../lib/pin";
 // Solo estos modelos se pueden usar desde la app.
 const proxy = createRouteHandler({
   allowedEndpoints: [
-    "fal-ai/whisper",
+    "fal-ai/whisper","fal-ai/demucs",
     "fal-ai/kling-video/v2.5-turbo/pro/image-to-video",
     "fal-ai/minimax/hailuo-02/standard/image-to-video",
   ],
