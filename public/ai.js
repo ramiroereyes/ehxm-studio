@@ -1,7 +1,7 @@
 // EHXM Studio: letra automática y animación de fotos con fal.ai (a través del servidor de la app).
 import { fal } from "/fal.js";
 
-const { S, $, decodeVideo, drawThumbs, refresh, EXAMPLE } = window.STUDIO;
+const { S, $, decodeVideo, drawThumbs, refresh, EXAMPLE, decodeAudio, makeBuffer, replay } = window.STUDIO;
 
 /* ---------- Código de entrada ---------- */
 const store = {
@@ -127,7 +127,7 @@ function pastedLines() {
   const raw = $("#lyrics").value.split("\n").map(l => l.trim()).filter(Boolean);
   // Siempre se usa el texto del cuadro (con o sin tiempos); solo si está vacío se escribe la letra desde cero.
   const lines = raw.map(l => l.replace(/^\[\d+:[\d.]+\]\s*/, "")).filter(l => l && !GHOST.test(l)).filter(l => !/^[\[(].*[\])]$/.test(l));           // quita [Verse 1], (Coro)…
-  return lines.length >= 2 ? lines : null;
+  return lines.length ? lines : null;
 }
 function alignLines(lines, heard) {
   const T = []; lines.forEach((l, li) => { let k = 0; l.split(/\s+/).forEach(w => { const n = norm(w); if (n) T.push({ w: n, li, k: k++ }); }); });
@@ -184,6 +184,7 @@ function alignLines(lines, heard) {
     if (used[q]) { cur = null; continue; }
     if (cur && h.t - cur.e <= 0.7) { cur.e = h.e; cur.words.push(h.r); }
     else { cur = { t: h.t, e: h.e, words: [h.r] }; segs.push(cur); }
+    if (/[.!?…]["')\]]*$/.test(h.r)) cur = null;   // fin de frase: lo que sigue es otro tramo (y un "Thank you." queda aparte)
   }
   const voice = segs.filter(s => !GHOST.test(s.words.join(" ").trim()));
   let placed = 0;
@@ -235,7 +236,8 @@ function alignLines(lines, heard) {
     if (end[k] != null && (nx == null || nx - end[k] > 1.5)) out.push(ts(end[k]));
   });
   // Desde dónde la voz sigue cantando algo que no está en el cuadro (solo si la última línea se ubicó en la voz).
-  const tailFrom = end[L - 1] != null ? end[L - 1] + 0.3 : null;
+  const lastHeard = last[L - 1] != null ? last[L - 1] : segEnd[L - 1];
+  const tailFrom = lastHeard != null ? lastHeard + 0.05 : null;
   return { lrc: out.join("\n"), matched, placed, tailFrom };
 }
 // Lo que la voz canta después de la última línea del cuadro (coros repetidos, versos que faltan).
@@ -255,6 +257,81 @@ function tailLines(chunks, from) {
   if (ends.length) lines.push(ts(Math.max(t0 + 0.8, Math.max(...ends) + 0.4)));
   return lines;
 }
+// Los tiempos nuevos salen de la voz misma: un "Mover la letra" anterior los correría.
+function zeroOffset() { const o = $("#lyrOff"); if ((parseFloat(o.value) || 0) !== 0) { o.value = "0"; o.dispatchEvent(new Event("input")); } }
+/* ---------- Subir la canción y separar la voz (una sola vez por canción) ---------- */
+// Los formatos que la IA acepta tal cual; un video (por ejemplo el MP4 de Suno) se convierte a WAV aquí mismo.
+function aiReady(f) { return /^audio\/(mpeg|mp3|wav|x-wav|wave|aac|mp4|x-m4a|m4a|ogg|flac)$/i.test(f.type || "") || /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(f.name || ""); }
+function toWav(buf) {
+  const ch = buf.numberOfChannels, len = buf.length, rate = buf.sampleRate;
+  const out = new DataView(new ArrayBuffer(44 + len * ch * 2));
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) out.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); out.setUint32(4, 36 + len * ch * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, ch, true); out.setUint32(24, rate, true);
+  out.setUint32(28, rate * ch * 2, true); out.setUint16(32, ch * 2, true); out.setUint16(34, 16, true); str(36, "data"); out.setUint32(40, len * ch * 2, true);
+  const data = []; for (let c = 0; c < ch; c++) data.push(buf.getChannelData(c));
+  let o = 44;
+  for (let i = 0; i < len; i++) for (let c = 0; c < ch; c++) { const v = Math.max(-1, Math.min(1, data[c][i])); out.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true); o += 2; }
+  return new File([out], "cancion.wav", { type: "audio/wav" });
+}
+async function songUrl(a) {
+  if (!a.url) a.url = await fal.storage.upload(aiReady(a.file) ? a.file : toWav(a.buffer));
+  return a.url;
+}
+async function separate(a, say) {
+  if (a.stems) return a.stems;
+  say && say("Subiendo la canción…");
+  const url = await songUrl(a);
+  say && say("Separando la voz de la música… tarda de 1 a 3 minutos. No cierres la página.");
+  const sep = await fal.subscribe("fal-ai/demucs", { input: { audio_url: url, model: "htdemucs", stems: ["vocals", "drums", "bass", "other"], output_format: "mp3" }, pollInterval: 3000 });
+  addSpend(Math.round((a.dur || 120) * 0.0007 * 100) / 100);
+  const d = sep.data || {}, u = x => x && (x.url || (typeof x === "string" ? x : null));
+  const st = { vocals: u(d.vocals), drums: u(d.drums), bass: u(d.bass), other: u(d.other) };
+  if (!st.vocals) throw { msg: "sin voz" };
+  return a.stems = st;
+}
+
+/* ---------- Voz en el video: original, voz guía o solo música ---------- */
+async function getBuf(url) { const r = await fetch(url); if (!r.ok) throw new Error("dl"); return await decodeAudio(await r.arrayBuffer()); }
+async function karaokeBuffers(a, say) {
+  if (a.inst) return;
+  const st = await separate(a, say);
+  if (!st.drums || !st.bass || !st.other) throw { msg: "sin voz" };
+  say("Preparando la música sin voz…");
+  const [voc, dr, ba, ot] = await Promise.all([st.vocals, st.drums, st.bass, st.other].map(getBuf));
+  const ref = a.buffer, len = ref.length, ch = ref.numberOfChannels;
+  // Música = batería + bajo + lo demás, con el mismo largo que la canción para que la letra no se corra.
+  const inst = makeBuffer(ch, len, ref.sampleRate), vb = makeBuffer(ch, len, ref.sampleRate);
+  for (let c = 0; c < ch; c++) {
+    const o = inst.getChannelData(c), ov = vb.getChannelData(c);
+    for (const b of [dr, ba, ot]) { const x = b.getChannelData(Math.min(c, b.numberOfChannels - 1)), n = Math.min(len, x.length); for (let i = 0; i < n; i++) o[i] += x[i]; }
+    const xv = voc.getChannelData(Math.min(c, voc.numberOfChannels - 1)), nv = Math.min(len, xv.length); ov.set(xv.subarray(0, nv));
+  }
+  a.inst = inst; a.voc = vb;
+}
+let voiceBusy = false;
+$("#voiceSel").addEventListener("change", async () => {
+  const sel = $("#voiceSel"), st = $("#voiceStatus"), want = sel.value;
+  const say = m => { st.textContent = m; st.className = "status warn"; };
+  if (S.recording) { sel.value = S.voice; say("Espera a que termine la grabación para cambiar la voz."); return; }
+  if (want === "orig") { S.voice = "orig"; st.textContent = ""; replay(); refresh(); return; }
+  if (!S.audio) { sel.value = "orig"; say("Primero sube tu canción arriba."); return; }
+  const a = S.audio;
+  if (a.inst) { S.voice = want; st.textContent = want === "off" ? "Sin voz: suena solo la música." : "Voz guía baja encima de la música."; st.className = "status ok"; replay(); refresh(); return; }
+  if (voiceBusy) return;
+  voiceBusy = true; sel.disabled = true;
+  try {
+    await karaokeBuffers(a, say);
+    if (S.audio !== a) return;                         // cambiaron de canción mientras tanto
+    S.voice = sel.value === "orig" ? "orig" : sel.value;
+    st.textContent = S.voice === "off" ? "Listo: suena solo la música. Ya puedes grabar el karaoke." : "Listo: voz guía baja encima de la música."; st.className = "status ok";
+    replay(); refresh();
+  } catch (err) {
+    if (S.audio === a) { S.voice = "orig"; sel.value = "orig"; }
+    st.textContent = err && err.msg === "sin voz" ? "La IA no devolvió la voz separada. Prueba otra vez." : errText(err); st.className = "status bad";
+  } finally { voiceBusy = false; sel.disabled = false; }
+});
+
 $("#autoLyr").addEventListener("click", async () => {
   const st = $("#autoStatus"), btn = $("#autoLyr");
   if (!S.audio || !S.audio.file) { st.textContent = "Primero sube tu canción arriba."; st.className = "status warn"; return; }
@@ -263,16 +340,11 @@ $("#autoLyr").addEventListener("click", async () => {
   const say = m => { base = m; st.textContent = m; st.className = "status warn"; };
   const tick = setInterval(() => { st.textContent = base + "  ⏱ " + Math.round((Date.now() - t0) / 1000) + " s"; }, 1000);
   try {
-    say("Subiendo la canción…");
-    const url = await fal.storage.upload(S.audio.file);
-    // Primero separar la voz de la música: así la IA oye bien las palabras.
-    let voice = url, sepFail = "";
-    try {
-      say("Paso 1 de 2: separando tu voz de la música… No cierres la página.");
-      const sep = await fal.subscribe("fal-ai/demucs", { input: { audio_url: url, model: "htdemucs", stems: ["vocals"], output_format: "mp3" }, pollInterval: 3000 });
-      const v = sep.data && sep.data.vocals; if (v && (v.url || typeof v === "string")) voice = v.url || v;
-      addSpend(Math.round(((S.audio && S.audio.dur) || 120) * 0.0007 * 100) / 100);
-    } catch (e) { console.warn("demucs", e); sepFail = " (no se pudo separar la voz: " + errText(e) + ")"; }
+    const a = S.audio;
+    // Primero separar la voz de la música: así la IA oye bien las palabras. (Si ya se separó para el karaoke, no se paga otra vez.)
+    let voice = null, sepFail = "";
+    try { voice = (await separate(a, m => say("Paso 1 de 2: " + m.charAt(0).toLowerCase() + m.slice(1)))).vocals; }
+    catch (e) { console.warn("demucs", e); sepFail = " (no se pudo separar la voz: " + errText(e) + ")"; voice = await songUrl(a); }
     say("Paso 2 de 2: escuchando tu voz y buscando cada línea…");
     const res = await fal.subscribe("fal-ai/whisper", {
       input: Object.assign({ audio_url: voice, task: "transcribe", chunk_level: "word" }, $("#lyrLang").value ? { language: $("#lyrLang").value } : {}),
@@ -283,18 +355,18 @@ $("#autoLyr").addEventListener("click", async () => {
     if (mine) {
       const heard = heardWords(chunks);
       const { lrc, matched, placed, tailFrom } = alignLines(mine, heard);
-      if (matched < Math.max(2, mine.length * 0.25)) throw { msg: "noalign" };
+      if (matched < Math.min(mine.length, Math.max(2, mine.length * 0.25))) throw { msg: "noalign" };
       const extra = tailLines(chunks, tailFrom);
-      clearInterval(tick); $("#lyrics").value = lrc + (extra.length ? "\n" + extra.join("\n") : ""); addSpend(0.02); refresh();
+      clearInterval(tick); $("#lyrics").value = lrc + (extra.length ? "\n" + extra.join("\n") : ""); addSpend(0.02); zeroOffset(); refresh();
       const nExtra = extra.filter(l => l.replace(/^\[[^\]]*\]\s*/, "").trim()).length;
-      const more = nExtra ? ` La voz siguió cantando después de tu última línea: agregué ${nExtra} ${nExtra === 1 ? "línea" : "líneas"} al final con lo que oyó la IA. Revísalas y corrige las palabras.` : "";
+      const more = nExtra ? ` La voz siguió cantando después de tu última línea: agregué ${nExtra} ${nExtra === 1 ? "línea" : "líneas"} al final con lo que oyó la IA. ${nExtra === 1 ? "Revísala" : "Revísalas"} y corrige las palabras.` : "";
       st.textContent = `Tu letra quedó pegada a la música (${Math.min(mine.length, matched + placed)} de ${mine.length} líneas ubicadas en la voz)${sepFail}.${more} Dale play para revisar.`; st.className = "status ok";
       btn.disabled = false; return;
     }
     const lines = chunks.length ? toLrc(chunks).split("\n").filter(l => !GHOST.test(l.replace(/^\[[^\]]*\]\s*/, "").trim())) : [];
     const realWords = lines.reduce((n, l) => n + l.replace(/^\[[^\]]*\]\s*/, "").split(/\s+/).filter(Boolean).length, 0);
     if (realWords < 4) throw { msg: "vacío" };
-    $("#lyrics").value = lines.join("\n");
+    $("#lyrics").value = lines.join("\n"); zeroOffset();
     $("#lyrEx").hidden = true;
     addSpend(0.02);
     refresh();
