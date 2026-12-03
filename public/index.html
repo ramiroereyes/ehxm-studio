@@ -162,10 +162,10 @@ body{margin:0}img{max-width:100%}
         <label class="f" for="lyrLang">Idioma de la canción
           <select id="lyrLang"><option value="">Que lo detecte solo</option><option value="es">Español</option><option value="en">Inglés</option><option value="pt">Portugués</option></select>
         </label>
-        <label class="f" for="lyrStart">La voz empieza en (m:ss)
+        <label class="f" for="lyrStart">La letra empieza en (m:ss)
           <input type="text" id="lyrStart" placeholder="Automático" inputmode="numeric" autocomplete="off">
         </label>
-        <p class="hint" style="margin-top:-6px">Opcional. Si la canción tiene una introducción sin voz y la letra sale antes de tiempo, escribe cuándo empieza a cantarse (por ejemplo <code>0:20</code>) y toca otra vez <b>Sacar letra del audio</b>.</p>
+        <p class="hint" style="margin-top:-6px">Opcional. Si la canción empieza con una introducción, aunque tenga voces sin letra (coros, "oh", tarareo), escribe cuándo se canta la primera línea de tu letra (por ejemplo <code>0:20</code>) y toca otra vez <b>Sacar letra del audio</b>. Antes de ese momento no sale letra.</p>
         <div class="row">
           <button class="btn big" id="autoLyr">Sacar letra del audio</button>
           <button class="btn" id="syncBtn">Marcar tiempos</button>
