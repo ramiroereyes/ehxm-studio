@@ -164,19 +164,21 @@ $("#autoLyr").addEventListener("click", async () => {
   const st = $("#autoStatus"), btn = $("#autoLyr");
   if (!S.audio || !S.audio.file) { st.textContent = "Primero sube tu canción arriba."; st.className = "status warn"; return; }
   btn.disabled = true;
+  const t0 = Date.now(); let base = "";
+  const say = m => { base = m; st.textContent = m; st.className = "status warn"; };
+  const tick = setInterval(() => { st.textContent = base + "  ⏱ " + Math.round((Date.now() - t0) / 1000) + " s"; }, 1000);
   try {
-    st.textContent = "Subiendo la canción…"; st.className = "status";
+    say("Subiendo la canción…");
     const url = await fal.storage.upload(S.audio.file);
-    st.textContent = "Escuchando la canción y escribiendo la letra… (tarda 1 o 2 minutos)";
     // Primero separar la voz de la música: así la IA oye bien las palabras.
-    let voice = url;
+    let voice = url, sepFail = "";
     try {
-      st.textContent = "Separando tu voz de la música… (1 o 2 minutos)";
+      say("Paso 1 de 2: separando tu voz de la música… No cierres la página.");
       const sep = await fal.subscribe("fal-ai/demucs", { input: { audio_url: url, model: "htdemucs", stems: ["vocals"], output_format: "mp3" }, pollInterval: 3000 });
       const v = sep.data && sep.data.vocals; if (v && (v.url || typeof v === "string")) voice = v.url || v;
       addSpend(Math.round(((S.audio && S.audio.dur) || 120) * 0.0007 * 100) / 100);
-    } catch (e) { console.warn("demucs", e); }
-    st.textContent = "Escuchando la voz y buscando cada línea… (1 minuto)";
+    } catch (e) { console.warn("demucs", e); sepFail = " (no se pudo separar la voz: " + errText(e) + ")"; }
+    say("Paso 2 de 2: escuchando tu voz y buscando cada línea…");
     const res = await fal.subscribe("fal-ai/whisper", {
       input: Object.assign({ audio_url: voice, task: "transcribe", chunk_level: "word" }, $("#lyrLang").value ? { language: $("#lyrLang").value } : {}),
       pollInterval: 3000,
@@ -187,8 +189,8 @@ $("#autoLyr").addEventListener("click", async () => {
       const heard = heardWords(chunks);
       const { lrc, matched } = alignLines(mine, heard);
       if (matched < Math.max(2, mine.length * 0.25)) throw { msg: "noalign" };
-      $("#lyrics").value = lrc; addSpend(0.02); refresh();
-      st.textContent = `Tu letra quedó pegada a la música (${matched} de ${mine.length} líneas encontradas en la voz). Dale play para revisar.`; st.className = "status ok";
+      clearInterval(tick); $("#lyrics").value = lrc; addSpend(0.02); refresh();
+      st.textContent = `Tu letra quedó pegada a la música (${matched} de ${mine.length} líneas encontradas en la voz)${sepFail}. Dale play para revisar.`; st.className = "status ok";
       btn.disabled = false; return;
     }
     const lines = chunks.length ? toLrc(chunks).split("\n").filter(l => !GHOST.test(l.replace(/^\[[^\]]*\]\s*/, "").trim())) : [];
@@ -198,8 +200,9 @@ $("#autoLyr").addEventListener("click", async () => {
     $("#lyrEx").hidden = true;
     addSpend(0.02);
     refresh();
-    st.textContent = "Letra lista con sus tiempos. Revisa las palabras. Si va adelantada o atrasada, usa Mover la letra."; st.className = "status ok";
+    clearInterval(tick); st.textContent = "Letra lista con sus tiempos. Revisa las palabras. Si va adelantada o atrasada, usa Mover la letra."; st.className = "status ok";
   } catch (err) {
+    clearInterval(tick);
     st.textContent = err && err.msg === "noalign" ? "No pude encontrar tu letra en la voz. Elige el idioma correcto arriba y prueba otra vez, o usa Marcar tiempos." : err && err.msg === "vacío" ? "No se oyó la voz bien: la música está muy fuerte o el idioma no es el elegido. Elige el idioma correcto arriba y prueba otra vez, o pega la letra aquí." : errText(err);
     st.className = "status bad";
   }
