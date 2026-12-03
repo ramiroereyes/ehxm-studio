@@ -1,7 +1,7 @@
 // EHXM Studio: letra automática y animación de fotos con fal.ai (a través del servidor de la app).
 import { fal } from "/fal.js";
 
-const { S, $, decodeVideo, drawThumbs, refresh } = window.STUDIO;
+const { S, $, decodeVideo, drawThumbs, refresh, EXAMPLE } = window.STUDIO;
 
 /* ---------- Código de entrada ---------- */
 const store = {
@@ -96,7 +96,7 @@ function toLrc(chunks) {
   return out.join("\n");
 }
 // Frases que la IA inventa cuando solo oye música (no son la letra).
-const GHOST = /suscr[ií]be|subscribe|subt[ií]tulos|amara\.org|gracias por ver|thanks? (you )?for watching|like and subscribe|dale like|activa la campanita|^m[uú]sica$|^\[?(m[uú]sica|music|aplausos|applause)\]?$|^(\.|…)+$/i;
+const GHOST = /suscr[ií]be|subscribe|subt[ií]tulos|amara\.org|gracias por ver|thanks? (you )?for (watching|listening)|like and subscribe|dale like|activa la campanita|^m[uú]sica$|^\[?(m[uú]sica|music|aplausos|applause)\]?$|^(\.|…)+$|^(oh,? )?thank you( so much| very much| all| guys)?[.!,]*$|^thanks[.!]*$|^(i'?ll )?see you (next time|later|soon)[.!]*$|^(bye[.!,]* ?)+$|^you[.!]*$|^(muchas )?gracias[.!]*$|^(hasta|nos vemos) (la pr[oó]xima|luego)[.!]*$/i;
 try { const v = localStorage.getItem("ehxm-lyr-lang"); if (v != null) $("#lyrLang").value = v; } catch (_) {}
 $("#lyrLang").addEventListener("change", () => { try { localStorage.setItem("ehxm-lyr-lang", $("#lyrLang").value); } catch (_) {} });
 /* Alinear la letra que pegó el usuario con las palabras que oyó la IA. */
@@ -117,12 +117,13 @@ function heardWords(chunks) {
     const ws = (c.text || "").trim().split(/\s+/).filter(Boolean); if (!ws.length) continue;
     const [a, b0] = c.timestamp || [null, null]; if (a == null) continue;
     const b = b0 != null ? b0 : a + 0.4 * ws.length;
-    ws.forEach((w, i) => { const n = norm(w); if (n) out.push({ w: n, t: a + (b - a) * i / ws.length, e: a + (b - a) * (i + 1) / ws.length }); });
+    ws.forEach((w, i) => { const n = norm(w); if (n) out.push({ w: n, r: w, t: a + (b - a) * i / ws.length, e: a + (b - a) * (i + 1) / ws.length }); });
   }
   return out;
 }
 function pastedLines() {
-  if (!$("#lyrEx").hidden) return null;
+  // Solo se ignora el cuadro si tiene la letra de ejemplo (o está vacío).
+  if ($("#lyrics").value.trim() === (EXAMPLE || "").trim()) return null;
   const raw = $("#lyrics").value.split("\n").map(l => l.trim()).filter(Boolean);
   // Siempre se usa el texto del cuadro (con o sin tiempos); solo si está vacío se escribe la letra desde cero.
   const lines = raw.map(l => l.replace(/^\[\d+:[\d.]+\]\s*/, "")).filter(l => l && !GHOST.test(l)).filter(l => !/^[\[(].*[\])]$/.test(l));           // quita [Verse 1], (Coro)…
@@ -140,15 +141,81 @@ function alignLines(lines, heard) {
     const d = H[i - 1][j - 1] + sim(T[i - 1].w, heard[j - 1].w), u = H[i - 1][j] + GAP, l = H[i][j - 1] + (i === m ? 0 : GAP);
     if (d >= u && d >= l) { H[i][j] = d; P[i][j] = 0; } else if (u >= l) { H[i][j] = u; P[i][j] = 1; } else { H[i][j] = l; P[i][j] = 2; }
   }
-  const start = new Array(lines.length).fill(null), last = new Array(lines.length).fill(null);
+  const L = lines.length, nw = new Array(L).fill(0); T.forEach(x => nw[x.li]++);
+  const start = new Array(L).fill(null), last = new Array(L).fill(null), segEnd = new Array(L).fill(null);
+  const firstJ = new Array(L).fill(null), firstK = new Array(L).fill(0), lastJ = new Array(L).fill(null), lastK = new Array(L).fill(0);
+  const used = new Uint8Array(n), hits = Array.from({ length: L }, () => []);
   let i = m, j = n;
   while (i > 0 && j > 0) {
     const p = P[i][j];
     // Se recorre de atrás hacia adelante: la primera palabra que se ve de cada línea es la última que se cantó.
-    if (p === 0) { if (sim(T[i - 1].w, heard[j - 1].w) > 0) { const li = T[i - 1].li; start[li] = Math.max(0, heard[j - 1].t - 0.3 * T[i - 1].k); if (last[li] == null) last[li] = heard[j - 1].e; } i--; j--; }
+    if (p === 0) {
+      if (sim(T[i - 1].w, heard[j - 1].w) > 0) {
+        const li = T[i - 1].li; used[j - 1] = 1; hits[li].push({ j: j - 1, len: T[i - 1].w.length });
+        firstJ[li] = j - 1; firstK[li] = T[i - 1].k;
+        if (lastJ[li] == null) { lastJ[li] = j - 1; lastK[li] = T[i - 1].k; }
+      }
+      i--; j--;
+    }
     else if (p === 1) i--; else j--;
   }
-  const matched = start.filter(v => v != null).length;
+  // Una sola palabra corta en común ("in", "the", "a") no basta para decir que la línea se encontró.
+  for (let k = 0; k < L; k++) {
+    const hk = hits[k];
+    if (!hk.length || hk.length >= 2 || hk[0].len >= 5) continue;
+    hk.forEach(x => { used[x.j] = 0; }); firstJ[k] = lastJ[k] = null;
+  }
+  const matched = firstJ.filter(v => v != null).length;
+  // Palabras mal oídas al principio o al final de una línea encontrada: se cuentan como parte de esa línea.
+  let prevEnd = -1;
+  for (let k = 0; k < L; k++) {
+    if (firstJ[k] == null) continue;
+    let q = firstJ[k] - 1, t = heard[firstJ[k]].t, c = 0;
+    while (q > prevEnd && !used[q] && t - heard[q].e <= 0.7 && c < firstK[k]) { t = heard[q].t; used[q] = 1; q--; c++; }
+    start[k] = Math.max(0, t - 0.3 * (firstK[k] - c));
+    let r = lastJ[k] + 1, e = heard[lastJ[k]].e, d = 0;
+    while (r < n && !used[r] && heard[r].t - e <= 0.7 && d < nw[k] - 1 - lastK[k]) { e = heard[r].e; used[r] = 1; r++; d++; }
+    last[k] = e; prevEnd = r - 1;
+  }
+  // Líneas que la IA oyó mal (por ejemplo el "Gloria" en latín): se ubican en los tramos de voz que sobraron.
+  const segs = []; let cur = null;
+  for (let q = 0; q < n; q++) {
+    const h = heard[q];
+    if (used[q]) { cur = null; continue; }
+    if (cur && h.t - cur.e <= 0.7) { cur.e = h.e; cur.words.push(h.r); }
+    else { cur = { t: h.t, e: h.e, words: [h.r] }; segs.push(cur); }
+  }
+  const voice = segs.filter(s => !GHOST.test(s.words.join(" ").trim()));
+  let placed = 0;
+  for (let k0 = 0; k0 < L; ) {
+    if (start[k0] != null) { k0++; continue; }
+    let k1 = k0; while (k1 + 1 < L && start[k1 + 1] == null) k1++;
+    const a = k0 - 1, b = k1 + 1, u = k1 - k0 + 1;
+    const lo = a >= 0 ? (last[a] != null ? last[a] : segEnd[a] != null ? segEnd[a] : start[a]) - 0.05 : -1, hi = b < L ? start[b] : Infinity;
+    const g = voice.filter(s => s.t >= lo && s.t < hi);
+    if (g.length >= u) {
+      let groups;
+      // Al final de la letra: lo que sobra después es voz extra (se agrega aparte).
+      if (b >= L && a >= 0) groups = g.slice(0, u).map(s => [s]);
+      else {
+        // Cortar en los silencios más largos.
+        const cuts = g.slice(1).map((s, x) => ({ x: x + 1, gap: s.t - g[x].e })).sort((p1, p2) => p2.gap - p1.gap).slice(0, u - 1).map(c => c.x).sort((p1, p2) => p1 - p2);
+        groups = []; let p0 = 0; for (const c of [...cuts, g.length]) { groups.push(g.slice(p0, c)); p0 = c; }
+      }
+      groups.forEach((grp, q) => { start[k0 + q] = grp[0].t; segEnd[k0 + q] = grp[grp.length - 1].e; });
+      placed += u;
+    } else if (g.length) {
+      // Menos tramos que líneas: repartir las líneas dentro de los tramos.
+      for (let q = 0; q < u; q++) {
+        const si = Math.floor(q * g.length / u), s = g[si];
+        const same = []; for (let r = 0; r < u; r++) if (Math.floor(r * g.length / u) === si) same.push(r);
+        const pos = same.indexOf(q), c = same.length;
+        start[k0 + q] = s.t + (s.e - s.t) * pos / c; segEnd[k0 + q] = s.t + (s.e - s.t) * (pos + 1) / c;
+      }
+      placed += u;
+    }
+    k0 = k1 + 1;
+  }
   // Líneas sin coincidencia: repartirlas entre sus vecinas.
   const total = S.audio && S.audio.dur ? S.audio.dur : (heard.length ? heard[heard.length - 1].t + 2 : 0);
   for (let k = 0; k < lines.length; k++) if (start[k] == null) {
@@ -159,7 +226,7 @@ function alignLines(lines, heard) {
   }
   for (let k = 1; k < lines.length; k++) if (start[k] < start[k - 1]) start[k] = start[k - 1] + 0.1;
   // Fin de cada línea: cuando termina de cantarse su última palabra (así un "Gloria" largo no se quita antes de tiempo).
-  const end = lines.map((_, k) => last[k] != null ? Math.max(start[k] + 0.8, last[k] + 0.4) : null);
+  const end = lines.map((_, k) => last[k] != null ? Math.max(start[k] + 0.8, last[k] + 0.4) : segEnd[k] != null ? Math.max(start[k] + 0.8, segEnd[k] + 0.3) : null);
   // Si hay una pausa antes de la línea siguiente, se escribe una marca de fin: una línea solo con el tiempo.
   const out = [];
   lines.forEach((l, k) => {
@@ -167,9 +234,9 @@ function alignLines(lines, heard) {
     const nx = k + 1 < lines.length ? start[k + 1] : null;
     if (end[k] != null && (nx == null || nx - end[k] > 1.5)) out.push(ts(end[k]));
   });
-  // Desde dónde la voz sigue cantando algo que no está en el cuadro (solo si la última línea se encontró en la voz).
-  const tailFrom = end[lines.length - 1] != null ? end[lines.length - 1] + 0.3 : null;
-  return { lrc: out.join("\n"), matched, tailFrom };
+  // Desde dónde la voz sigue cantando algo que no está en el cuadro (solo si la última línea se ubicó en la voz).
+  const tailFrom = end[L - 1] != null ? end[L - 1] + 0.3 : null;
+  return { lrc: out.join("\n"), matched, placed, tailFrom };
 }
 // Lo que la voz canta después de la última línea del cuadro (coros repetidos, versos que faltan).
 function tailLines(chunks, from) {
@@ -215,13 +282,13 @@ $("#autoLyr").addEventListener("click", async () => {
     const mine = pastedLines();
     if (mine) {
       const heard = heardWords(chunks);
-      const { lrc, matched, tailFrom } = alignLines(mine, heard);
+      const { lrc, matched, placed, tailFrom } = alignLines(mine, heard);
       if (matched < Math.max(2, mine.length * 0.25)) throw { msg: "noalign" };
       const extra = tailLines(chunks, tailFrom);
       clearInterval(tick); $("#lyrics").value = lrc + (extra.length ? "\n" + extra.join("\n") : ""); addSpend(0.02); refresh();
       const nExtra = extra.filter(l => l.replace(/^\[[^\]]*\]\s*/, "").trim()).length;
       const more = nExtra ? ` La voz siguió cantando después de tu última línea: agregué ${nExtra} ${nExtra === 1 ? "línea" : "líneas"} al final con lo que oyó la IA. Revísalas y corrige las palabras.` : "";
-      st.textContent = `Tu letra quedó pegada a la música (${matched} de ${mine.length} líneas encontradas en la voz)${sepFail}.${more} Dale play para revisar.`; st.className = "status ok";
+      st.textContent = `Tu letra quedó pegada a la música (${Math.min(mine.length, matched + placed)} de ${mine.length} líneas ubicadas en la voz)${sepFail}.${more} Dale play para revisar.`; st.className = "status ok";
       btn.disabled = false; return;
     }
     const lines = chunks.length ? toLrc(chunks).split("\n").filter(l => !GHOST.test(l.replace(/^\[[^\]]*\]\s*/, "").trim())) : [];

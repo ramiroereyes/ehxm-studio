@@ -303,6 +303,9 @@ const S = {
 
 const EXAMPLE = "[Verso]\nLuces de neón en la ventana\nla ciudad respira lento\ntu nombre baila en mi garganta\ny se lo lleva el viento\n\n[Coro]\nBailo solo bajo el cielo rosa\nla noche me da la razón\nsi me buscas, estoy en la costa\ncon el cian en el corazón";
 $("#lyrics").value = EXAMPLE;
+// La letra se guarda en el teléfono: al recargar la página no vuelve al ejemplo.
+try { const s = localStorage.getItem("ehxm-lyrics"); if (s && s.trim() && s.trim() !== EXAMPLE.trim()) { $("#lyrics").value = s; $("#lyrEx").hidden = true; } } catch (_) {}
+function saveLyrics(){ try { const v = $("#lyrics").value; if (v.trim() !== EXAMPLE.trim()) localStorage.setItem("ehxm-lyrics", v); } catch (_) {} }
 try { const v = localStorage.getItem("ehxm-lyr-pos"); if (v != null) $("#lyrPos").value = v; } catch (_) {}
 $("#lyrPos").addEventListener("change", () => { try { localStorage.setItem("ehxm-lyr-pos", $("#lyrPos").value); } catch (_) {} refresh(); });
 $("#lyrics").addEventListener("input", () => { $("#lyrEx").hidden = true; refresh(); }, { once:false });
@@ -870,7 +873,7 @@ function applySize(){
   if (cv.width !== w || cv.height !== h){ cv.width = w; cv.height = h; }
 }
 function refresh(){
-  applySize(); LINES = lyricLines();
+  applySize(); LINES = lyricLines(); saveLyrics();
   const { s, d } = clip(); if (S.pos < s || S.pos > s + d) S.pos = s;
   const f = fmt();
   $("#fullIn").disabled = !!f.max;
@@ -1054,7 +1057,7 @@ $("#dlBtn").addEventListener("click", () => {
   $("#dlHint").textContent = "Guardado como " + file.name + " en la carpeta Descargas (Mis archivos > Descargas).";
 });
 
-window.STUDIO = { S, $, decodeVideo, drawThumbs, refresh, mmss };
+window.STUDIO = { S, $, decodeVideo, drawThumbs, refresh, mmss, EXAMPLE };
 /* ---------- Inicio ---------- */
 if (document.fonts){ Promise.all(['700 64px "Unbounded"', '800 64px "Unbounded"', '400 64px "Bebas Neue"', 'italic 700 64px "Playfair Display"', '600 64px "Sora"'].map(f => document.fonts.load(f).catch(() => {}))); }
 refresh();
