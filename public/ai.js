@@ -117,7 +117,7 @@ function heardWords(chunks) {
     const ws = (c.text || "").trim().split(/\s+/).filter(Boolean); if (!ws.length) continue;
     const [a, b0] = c.timestamp || [null, null]; if (a == null) continue;
     const b = b0 != null ? b0 : a + 0.4 * ws.length;
-    ws.forEach((w, i) => { const n = norm(w); if (n) out.push({ w: n, t: a + (b - a) * i / ws.length }); });
+    ws.forEach((w, i) => { const n = norm(w); if (n) out.push({ w: n, t: a + (b - a) * i / ws.length, e: a + (b - a) * (i + 1) / ws.length }); });
   }
   return out;
 }
@@ -144,7 +144,8 @@ function alignLines(lines, heard) {
   let i = m, j = n;
   while (i > 0 && j > 0) {
     const p = P[i][j];
-    if (p === 0) { if (sim(T[i - 1].w, heard[j - 1].w) > 0) { const li = T[i - 1].li; start[li] = Math.max(0, heard[j - 1].t - 0.3 * T[i - 1].k); if (last[li] == null) last[li] = heard[j - 1].t; } i--; j--; }
+    // Se recorre de atrás hacia adelante: la primera palabra que se ve de cada línea es la última que se cantó.
+    if (p === 0) { if (sim(T[i - 1].w, heard[j - 1].w) > 0) { const li = T[i - 1].li; start[li] = Math.max(0, heard[j - 1].t - 0.3 * T[i - 1].k); if (last[li] == null) last[li] = heard[j - 1].e; } i--; j--; }
     else if (p === 1) i--; else j--;
   }
   const matched = start.filter(v => v != null).length;
@@ -157,7 +158,35 @@ function alignLines(lines, heard) {
     for (let q = (a >= 0 ? a : -1) + 1; q < b; q++) start[q] = ta + (tb - ta) * (q - a) / (b - a);
   }
   for (let k = 1; k < lines.length; k++) if (start[k] < start[k - 1]) start[k] = start[k - 1] + 0.1;
-  return { lrc: lines.map((l, k) => ts(start[k]) + " " + l).join("\n"), matched };
+  // Fin de cada línea: cuando termina de cantarse su última palabra (así un "Gloria" largo no se quita antes de tiempo).
+  const end = lines.map((_, k) => last[k] != null ? Math.max(start[k] + 0.8, last[k] + 0.4) : null);
+  // Si hay una pausa antes de la línea siguiente, se escribe una marca de fin: una línea solo con el tiempo.
+  const out = [];
+  lines.forEach((l, k) => {
+    out.push(ts(start[k]) + " " + l);
+    const nx = k + 1 < lines.length ? start[k + 1] : null;
+    if (end[k] != null && (nx == null || nx - end[k] > 1.5)) out.push(ts(end[k]));
+  });
+  // Desde dónde la voz sigue cantando algo que no está en el cuadro (solo si la última línea se encontró en la voz).
+  const tailFrom = end[lines.length - 1] != null ? end[lines.length - 1] + 0.3 : null;
+  return { lrc: out.join("\n"), matched, tailFrom };
+}
+// Lo que la voz canta después de la última línea del cuadro (coros repetidos, versos que faltan).
+function tailLines(chunks, from) {
+  if (from == null) return [];
+  const rest = chunks.filter(c => c.timestamp && c.timestamp[0] != null && c.timestamp[0] >= from && (c.text || "").trim());
+  if (!rest.length) return [];
+  const all = toLrc(rest).split("\n");
+  const lines = all.filter(l => { const x = l.replace(/^\[[^\]]*\]\s*/, "").trim(); return x && !GHOST.test(x); });
+  const words = lines.reduce((n, l) => n + l.replace(/^\[[^\]]*\]\s*/, "").split(/\s+/).filter(Boolean).length, 0);
+  if (words < 4) return [];
+  // Marca de fin para la última línea agregada: cuando termina su última palabra.
+  const tOf = l => { const m = /^\[(\d+):([\d.]+)\]/.exec(l); return m ? +m[1] * 60 + parseFloat(m[2]) : null; };
+  const lastL = lines[lines.length - 1], k = all.indexOf(lastL), t0 = tOf(lastL);
+  const t1 = k + 1 < all.length ? tOf(all[k + 1]) : Infinity;
+  const ends = t0 == null ? [] : rest.filter(c => c.timestamp[0] >= t0 - 0.01 && c.timestamp[0] < t1).map(c => c.timestamp[1] != null ? c.timestamp[1] : c.timestamp[0] + 0.5);
+  if (ends.length) lines.push(ts(Math.max(t0 + 0.8, Math.max(...ends) + 0.4)));
+  return lines;
 }
 $("#autoLyr").addEventListener("click", async () => {
   const st = $("#autoStatus"), btn = $("#autoLyr");
@@ -186,10 +215,13 @@ $("#autoLyr").addEventListener("click", async () => {
     const mine = pastedLines();
     if (mine) {
       const heard = heardWords(chunks);
-      const { lrc, matched } = alignLines(mine, heard);
+      const { lrc, matched, tailFrom } = alignLines(mine, heard);
       if (matched < Math.max(2, mine.length * 0.25)) throw { msg: "noalign" };
-      clearInterval(tick); $("#lyrics").value = lrc; addSpend(0.02); refresh();
-      st.textContent = `Tu letra quedó pegada a la música (${matched} de ${mine.length} líneas encontradas en la voz)${sepFail}. Dale play para revisar.`; st.className = "status ok";
+      const extra = tailLines(chunks, tailFrom);
+      clearInterval(tick); $("#lyrics").value = lrc + (extra.length ? "\n" + extra.join("\n") : ""); addSpend(0.02); refresh();
+      const nExtra = extra.filter(l => l.replace(/^\[[^\]]*\]\s*/, "").trim()).length;
+      const more = nExtra ? ` La voz siguió cantando después de tu última línea: agregué ${nExtra} ${nExtra === 1 ? "línea" : "líneas"} al final con lo que oyó la IA. Revísalas y corrige las palabras.` : "";
+      st.textContent = `Tu letra quedó pegada a la música (${matched} de ${mine.length} líneas encontradas en la voz)${sepFail}.${more} Dale play para revisar.`; st.className = "status ok";
       btn.disabled = false; return;
     }
     const lines = chunks.length ? toLrc(chunks).split("\n").filter(l => !GHOST.test(l.replace(/^\[[^\]]*\]\s*/, "").trim())) : [];
