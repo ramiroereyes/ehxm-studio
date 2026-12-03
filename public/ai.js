@@ -129,7 +129,35 @@ function pastedLines() {
   const lines = raw.map(l => l.replace(/^\[\d+:[\d.]+\]\s*/, "")).filter(l => l && !GHOST.test(l)).filter(l => !/^[\[(].*[\])]$/.test(l));           // quita [Verse 1], (Coro)…
   return lines.length ? lines : null;
 }
-function alignLines(lines, heard) {
+/* Dónde suena la voz de verdad (en la pista de voz separada). La IA que escucha a veces pone las primeras
+   palabras antes de tiempo cuando la canción tiene introducción sin voz, o "oye" frases en el silencio. */
+function vadFrom(buf) {
+  if (!buf) return null;
+  const sr = buf.sampleRate, hop = Math.max(1, Math.round(sr * 0.02)), n = Math.floor(buf.length / hop), ch = buf.numberOfChannels;
+  if (n < 10) return null;
+  const data = []; for (let c = 0; c < ch; c++) data.push(buf.getChannelData(c));
+  const rms = new Float32Array(n);
+  for (let f = 0; f < n; f++) { let acc = 0; for (let c = 0; c < ch; c++) { const x = data[c]; for (let i = f * hop, e = i + hop; i < e; i++) acc += x[i] * x[i]; } rms[f] = Math.sqrt(acc / (hop * ch)); }
+  const p95 = Float32Array.from(rms).sort()[Math.floor(n * 0.95)];
+  if (!(p95 > 1e-4)) return null;
+  const th = 0.12 * p95, out = [];
+  let st = -1;
+  for (let f = 0; f <= n; f++) {
+    const on = f < n && rms[f] > th;
+    if (on && st < 0) st = f;
+    if (!on && st >= 0) { out.push({ t: st * 0.02, e: f * 0.02 }); st = -1; }
+  }
+  const merged = [];
+  for (const iv of out) { const p = merged[merged.length - 1]; if (p && iv.t - p.e < 0.3) p.e = iv.e; else merged.push({ ...iv }); }
+  return merged.filter(iv => iv.e - iv.t >= 0.12);
+}
+function voicedAt(vad, t, e) { if (!vad) return true; for (const iv of vad) if (e >= iv.t - 0.25 && t <= iv.e + 0.25) return true; return false; }
+function parseMs(v) { v = String(v || "").trim(); if (!v) return 0; if (v.includes(":")) { const [m, s] = v.split(":"); return (+m || 0) * 60 + (parseFloat(s) || 0); } return parseFloat(v) || 0; }
+
+function alignLines(lines, heardAll, opt = {}) {
+  const vad = opt.vad || null, from = opt.from || 0;
+  // Fuera: lo que la IA "oyó" donde no suena la voz, o antes de donde el usuario dijo que empieza a cantarse.
+  const heard = heardAll.filter(h => h.t >= from - 0.05 && voicedAt(vad, h.t, h.e));
   const T = []; lines.forEach((l, li) => { let k = 0; l.split(/\s+/).forEach(w => { const n = norm(w); if (n) T.push({ w: n, li, k: k++ }); }); });
   const m = T.length, n = heard.length, GAP = -0.6;
   const sim = (a, b) => a === b ? 2 : (Math.max(a.length, b.length) >= 3 && lev(a, b) / Math.max(a.length, b.length) <= 0.34 ? 1.2 : -1);
@@ -193,7 +221,9 @@ function alignLines(lines, heard) {
     let k1 = k0; while (k1 + 1 < L && start[k1 + 1] == null) k1++;
     const a = k0 - 1, b = k1 + 1, u = k1 - k0 + 1;
     const lo = a >= 0 ? (last[a] != null ? last[a] : segEnd[a] != null ? segEnd[a] : start[a]) - 0.05 : -1, hi = b < L ? start[b] : Infinity;
-    const g = voice.filter(s => s.t >= lo && s.t < hi);
+    let g = voice.filter(s => s.t >= Math.max(lo, from - 0.01) && s.t < hi);
+    // Si la IA no oyó nada útil ahí, se usan los tramos donde suena la voz.
+    if (!g.length && vad) g = vad.filter(iv => iv.t >= Math.max(lo, from - 0.01) && iv.t < hi - 0.3).map(iv => ({ t: iv.t, e: iv.e, words: [] }));   // el tramo que empieza justo con la línea siguiente es de ella
     if (g.length >= u) {
       let groups;
       // Al final de la letra: lo que sobra después es voz extra (se agrega aparte).
@@ -222,8 +252,16 @@ function alignLines(lines, heard) {
   for (let k = 0; k < lines.length; k++) if (start[k] == null) {
     let a = k - 1; while (a >= 0 && start[a] == null) a--;
     let b = k + 1; while (b < lines.length && start[b] == null) b++;
-    const ta = a >= 0 ? start[a] : 0, tb = b < lines.length ? start[b] : total;
+    const ta = a >= 0 ? start[a] : Math.max(from, vad && vad.length ? vad[0].t : 0), tb = b < lines.length ? start[b] : total;
     for (let q = (a >= 0 ? a : -1) + 1; q < b; q++) start[q] = ta + (tb - ta) * (q - a) / (b - a);
+  }
+  for (let k = 0; k < L; k++) if (start[k] < from) start[k] = from;
+  for (let k = 1; k < lines.length; k++) if (start[k] < start[k - 1]) start[k] = start[k - 1] + 0.1;
+  // Una línea no empieza donde la voz está callada: se corre al momento en que vuelve a sonar.
+  if (vad) for (let k = 0; k < L; k++) {
+    const t = start[k]; if (vad.some(v => t >= v.t - 0.15 && t <= v.e)) continue;
+    const nx = k + 1 < L ? start[k + 1] : Infinity, iv = vad.find(v => v.t > t);
+    if (iv && iv.t < nx - 0.3 && iv.t - t < 10) start[k] = iv.t;
   }
   for (let k = 1; k < lines.length; k++) if (start[k] < start[k - 1]) start[k] = start[k - 1] + 0.1;
   // Fin de cada línea: cuando termina de cantarse su última palabra (así un "Gloria" largo no se quita antes de tiempo).
@@ -241,9 +279,9 @@ function alignLines(lines, heard) {
   return { lrc: out.join("\n"), matched, placed, tailFrom };
 }
 // Lo que la voz canta después de la última línea del cuadro (coros repetidos, versos que faltan).
-function tailLines(chunks, from) {
+function tailLines(chunks, from, vad) {
   if (from == null) return [];
-  const rest = chunks.filter(c => c.timestamp && c.timestamp[0] != null && c.timestamp[0] >= from && (c.text || "").trim());
+  const rest = chunks.filter(c => c.timestamp && c.timestamp[0] != null && c.timestamp[0] >= from && (c.text || "").trim() && voicedAt(vad, c.timestamp[0], c.timestamp[1] != null ? c.timestamp[1] : c.timestamp[0] + 0.4));
   if (!rest.length) return [];
   const all = toLrc(rest).split("\n");
   const lines = all.filter(l => { const x = l.replace(/^\[[^\]]*\]\s*/, "").trim(); return x && !GHOST.test(x); });
@@ -350,13 +388,16 @@ $("#autoLyr").addEventListener("click", async () => {
       input: Object.assign({ audio_url: voice, task: "transcribe", chunk_level: "word" }, $("#lyrLang").value ? { language: $("#lyrLang").value } : {}),
       pollInterval: 3000,
     });
-    const chunks = (res.data && res.data.chunks) || [];
+    const lyrFrom = parseMs($("#lyrStart") && $("#lyrStart").value);
+    let vad = null;
+    if (!sepFail) { try { say("Paso 2 de 2: midiendo dónde suena tu voz…"); vad = a.vad || (a.vad = vadFrom(a.voc || await getBuf(voice))); } catch (e) { console.warn("vad", e); } }
+    const chunks = ((res.data && res.data.chunks) || []).filter(c => !c.timestamp || c.timestamp[0] == null || (c.timestamp[0] >= lyrFrom - 0.05 && voicedAt(vad, c.timestamp[0], c.timestamp[1] != null ? c.timestamp[1] : c.timestamp[0] + 0.4)));
     const mine = pastedLines();
     if (mine) {
       const heard = heardWords(chunks);
-      const { lrc, matched, placed, tailFrom } = alignLines(mine, heard);
+      const { lrc, matched, placed, tailFrom } = alignLines(mine, heard, { vad, from: lyrFrom });
       if (matched < Math.min(mine.length, Math.max(2, mine.length * 0.25))) throw { msg: "noalign" };
-      const extra = tailLines(chunks, tailFrom);
+      const extra = tailLines(chunks, tailFrom, vad);
       clearInterval(tick); $("#lyrics").value = lrc + (extra.length ? "\n" + extra.join("\n") : ""); addSpend(0.02); zeroOffset(); refresh();
       const nExtra = extra.filter(l => l.replace(/^\[[^\]]*\]\s*/, "").trim()).length;
       const more = nExtra ? ` La voz siguió cantando después de tu última línea: agregué ${nExtra} ${nExtra === 1 ? "línea" : "líneas"} al final con lo que oyó la IA. ${nExtra === 1 ? "Revísala" : "Revísalas"} y corrige las palabras.` : "";

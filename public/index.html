@@ -162,6 +162,10 @@ body{margin:0}img{max-width:100%}
         <label class="f" for="lyrLang">Idioma de la canción
           <select id="lyrLang"><option value="">Que lo detecte solo</option><option value="es">Español</option><option value="en">Inglés</option><option value="pt">Portugués</option></select>
         </label>
+        <label class="f" for="lyrStart">La voz empieza en (m:ss)
+          <input type="text" id="lyrStart" placeholder="Automático" inputmode="numeric" autocomplete="off">
+        </label>
+        <p class="hint" style="margin-top:-6px">Opcional. Si la canción tiene una introducción sin voz y la letra sale antes de tiempo, escribe cuándo empieza a cantarse (por ejemplo <code>0:20</code>) y toca otra vez <b>Sacar letra del audio</b>.</p>
         <div class="row">
           <button class="btn big" id="autoLyr">Sacar letra del audio</button>
           <button class="btn" id="syncBtn">Marcar tiempos</button>
@@ -353,7 +357,7 @@ $("#audioIn").addEventListener("change", async e => {
     S.audio = { buffer:ab, name:f.name, dur:ab.duration, file:f };
     $("#audioInfo").textContent = "Duración " + mmss(ab.duration) + ". Listo.";
     // Canción nueva: vuelve la voz original y la letra sin mover (el ajuste de la canción anterior no sirve para esta).
-    S.voice = "orig"; $("#voiceSel").value = "orig"; $("#voiceStatus").textContent = "";
+    S.voice = "orig"; $("#voiceSel").value = "orig"; $("#voiceStatus").textContent = ""; $("#lyrStart").value = "";
     if ((parseFloat($("#lyrOff").value) || 0) !== 0){ $("#lyrOff").value = "0"; $("#lyrOff").dispatchEvent(new Event("input")); }
     if (!$("#titleIn").dataset.touched && f.name) { $("#titleIn").value = f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim(); }
     S.pos = 0; refresh();
@@ -478,7 +482,7 @@ function lyricLines(){
   if (timed.length) lines = timed.map(l => ({ t:l.t, text:l.text }));
   else {
     let a, b;
-    if (S.audio){ a = S.audio.dur * .06; b = S.audio.dur * .94; }
+    if (S.audio){ a = Math.max(S.audio.dur * .06, parseTime($("#lyrStart").value)); b = Math.max(a + all.length, S.audio.dur * .94); }
     else { a = $("#showTitle").checked ? 4.4 : .6; b = a + all.length * 3; }
     const step = (b - a) / all.length;
     lines = all.map((l, i) => ({ t:a + i * step, text:l.text }));
@@ -927,7 +931,7 @@ chips("#fmtChips", "fmt", () => {
 chips("#palChips", "pal"); chips("#compChips", "comp"); chips("#vizChips", "viz");
 $("#quality").addEventListener("change", e => { S.quality = +e.target.value; refresh(); });
 $("#fontIn").addEventListener("change", e => { S.font = e.target.value; document.fonts && document.fonts.load(`${fontWeight(S.font)} 64px "${S.font}"`); });
-["#startIn", "#lenIn", "#fullIn", "#titleIn", "#artistIn", "#showLyr", "#karaoke", "#showTitle"].forEach(id => $(id).addEventListener("input", refresh));
+["#startIn", "#lenIn", "#fullIn", "#titleIn", "#artistIn", "#showLyr", "#karaoke", "#showTitle", "#lyrStart"].forEach(id => $(id).addEventListener("input", refresh));
 $("#fullIn").addEventListener("change", refresh);
 try { const o = localStorage.getItem("ehxm-lyr-off"); if (o !== null) $("#lyrOff").value = o; } catch (_) {}
 function showOff(){ const v = parseFloat($("#lyrOff").value) || 0; $("#lyrOffLbl").textContent = (v > 0 ? "+" : "") + v.toFixed(1).replace(".", ",") + " s"; }
