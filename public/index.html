@@ -140,6 +140,15 @@ body{margin:0}img{max-width:100%}
           <div class="t"><strong id="audioName">Subir audio (MP3, WAV, M4A)</strong><span id="audioInfo">Opcional. MP3, WAV, M4A o un video MP4 de Suno. Sin audio, el video se arma con la letra o las imágenes.</span></div>
           <input type="file" id="audioIn" aria-label="Subir audio">
         </div>
+        <label class="f" for="voiceSel">Voz en el video
+          <select id="voiceSel">
+            <option value="orig">Con voz (la canción original)</option>
+            <option value="guide">Voz guía baja (karaoke)</option>
+            <option value="off">Sin voz: solo la música (karaoke)</option>
+          </select>
+        </label>
+        <p class="hint" style="margin-top:-6px">Para karaoke. La primera vez, la IA separa la voz de la música (unos 5 a 15 centavos, de 1 a 3 minutos). Después cambias entre las tres opciones sin costo. Graba una vez con voz y otra sin voz si quieres las dos versiones.</p>
+        <p class="status" id="voiceStatus"></p>
         <div class="drop" id="imgDrop">
           <div class="ic i">▣</div>
           <div class="t"><strong>Subir imágenes o clips de video</strong><span id="imgInfo">Fotos, portada o clips animados (por ejemplo de Grok). Los clips se repiten en bucle detrás de la letra.</span></div>
@@ -153,6 +162,10 @@ body{margin:0}img{max-width:100%}
         <label class="f" for="lyrLang">Idioma de la canción
           <select id="lyrLang"><option value="">Que lo detecte solo</option><option value="es">Español</option><option value="en">Inglés</option><option value="pt">Portugués</option></select>
         </label>
+        <label class="f" for="lyrStart">La voz empieza en (m:ss)
+          <input type="text" id="lyrStart" placeholder="Automático" inputmode="numeric" autocomplete="off">
+        </label>
+        <p class="hint" style="margin-top:-6px">Opcional. Si la canción tiene una introducción sin voz y la letra sale antes de tiempo, escribe cuándo empieza a cantarse (por ejemplo <code>0:20</code>) y toca otra vez <b>Sacar letra del audio</b>.</p>
         <div class="row">
           <button class="btn big" id="autoLyr">Sacar letra del audio</button>
           <button class="btn" id="syncBtn">Marcar tiempos</button>
@@ -298,17 +311,20 @@ const PAL = {
 
 const S = {
   fmt:"yt", quality:1080, pal:"er", comp:"full", viz:"bars", font:"Unbounded",
-  audio:null, images:[], pos:0, playing:false, recording:false, syncing:false
+  audio:null, images:[], pos:0, playing:false, recording:false, syncing:false, voice:"orig"
 };
 
 const EXAMPLE = "[Verso]\nLuces de neón en la ventana\nla ciudad respira lento\ntu nombre baila en mi garganta\ny se lo lleva el viento\n\n[Coro]\nBailo solo bajo el cielo rosa\nla noche me da la razón\nsi me buscas, estoy en la costa\ncon el cian en el corazón";
 $("#lyrics").value = EXAMPLE;
+// La letra se guarda en el teléfono: al recargar la página no vuelve al ejemplo.
+try { const s = localStorage.getItem("ehxm-lyrics"); if (s && s.trim() && s.trim() !== EXAMPLE.trim()) { $("#lyrics").value = s; $("#lyrEx").hidden = true; } } catch (_) {}
+function saveLyrics(){ try { const v = $("#lyrics").value; if (v.trim() !== EXAMPLE.trim()) localStorage.setItem("ehxm-lyrics", v); } catch (_) {} }
 try { const v = localStorage.getItem("ehxm-lyr-pos"); if (v != null) $("#lyrPos").value = v; } catch (_) {}
 $("#lyrPos").addEventListener("change", () => { try { localStorage.setItem("ehxm-lyr-pos", $("#lyrPos").value); } catch (_) {} refresh(); });
 $("#lyrics").addEventListener("input", () => { $("#lyrEx").hidden = true; refresh(); }, { once:false });
 
 /* ---------- Audio ---------- */
-let actx = null, analyser, monitor, recDest, src = null;
+let actx = null, analyser, monitor, recDest, src = null, vsrc = null;
 const freq = new Uint8Array(1024), wave = new Uint8Array(2048);
 function ensureCtx(){
   if (!actx){
@@ -337,8 +353,12 @@ $("#audioIn").addEventListener("change", async e => {
     const buf = await readBuf(f);
     if (!buf || !buf.byteLength) throw new Error("vacío");
     const ab = await new Promise((res, rej) => { const p = actx.decodeAudioData(buf, res, rej); if (p && p.catch) p.catch(rej); });
+    stopPlayback();
     S.audio = { buffer:ab, name:f.name, dur:ab.duration, file:f };
     $("#audioInfo").textContent = "Duración " + mmss(ab.duration) + ". Listo.";
+    // Canción nueva: vuelve la voz original y la letra sin mover (el ajuste de la canción anterior no sirve para esta).
+    S.voice = "orig"; $("#voiceSel").value = "orig"; $("#voiceStatus").textContent = ""; $("#lyrStart").value = "";
+    if ((parseFloat($("#lyrOff").value) || 0) !== 0){ $("#lyrOff").value = "0"; $("#lyrOff").dispatchEvent(new Event("input")); }
     if (!$("#titleIn").dataset.touched && f.name) { $("#titleIn").value = f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim(); }
     S.pos = 0; refresh();
   } catch (err) {
@@ -462,7 +482,7 @@ function lyricLines(){
   if (timed.length) lines = timed.map(l => ({ t:l.t, text:l.text }));
   else {
     let a, b;
-    if (S.audio){ a = S.audio.dur * .06; b = S.audio.dur * .94; }
+    if (S.audio){ a = Math.max(S.audio.dur * .06, parseTime($("#lyrStart").value)); b = Math.max(a + all.length, S.audio.dur * .94); }
     else { a = $("#showTitle").checked ? 4.4 : .6; b = a + all.length * 3; }
     const step = (b - a) / all.length;
     lines = all.map((l, i) => ({ t:a + i * step, text:l.text }));
@@ -520,10 +540,17 @@ function startPlayback(from, until, opts = {}){
   stopPlayback();
   if (S.audio){
     ensureCtx(); actx.resume();
-    src = actx.createBufferSource(); src.buffer = S.audio.buffer; src.connect(analyser);
+    const t0 = actx.currentTime + .05, len = Math.max(.05, until - from);
+    // Karaoke: sin voz suena solo la música; con voz guía, la voz va baja encima.
+    const kara = !opts.orig && S.voice !== "orig" && S.audio.inst;
+    src = actx.createBufferSource(); src.buffer = kara ? S.audio.inst : S.audio.buffer; src.connect(analyser);
     monitor.gain.value = opts.mute ? 0 : 1;
-    const t0 = actx.currentTime + .05;
-    src.start(t0, from, Math.max(.05, until - from));
+    src.start(t0, from, len);
+    if (kara && S.voice === "guide" && S.audio.voc){
+      const g = actx.createGain(); g.gain.value = .3;
+      vsrc = actx.createBufferSource(); vsrc.buffer = S.audio.voc; vsrc.connect(g); g.connect(analyser);
+      vsrc.start(t0, from, len);
+    }
     clock = { from, until, t0, audio:true };
   } else {
     clock = { from, until, t0:performance.now(), audio:false };
@@ -532,6 +559,7 @@ function startPlayback(from, until, opts = {}){
 }
 function stopPlayback(){
   if (src){ try { src.stop(); } catch (_) {} src.disconnect(); src = null; }
+  if (vsrc){ try { vsrc.stop(); } catch (_) {} vsrc.disconnect(); vsrc = null; }
   clock = null; S.playing = false;
   $("#playBtn").textContent = "▶"; $("#playBtn").setAttribute("aria-label", "Reproducir vista previa");
 }
@@ -796,15 +824,16 @@ function drawLyrics(t, L, lv){
   cx.restore();
 }
 
-function drawTitle(lt, L, W, H){
+function drawTitle(lt, L, W, H, E = 4.2){
   const title = $("#titleIn").value.trim(), artist = $("#artistIn").value.trim();
   if (!$("#showTitle").checked || (!title && !artist)) return 0;
   const p = PAL[S.pal];
   cx.save(); cx.textBaseline = "alphabetic";
   let card = 0;
-  if (lt < 4.2){
-    if (lt < 4.2 && lt >= 0) card = 1e-3;
-    card = Math.max(1e-3, lt < .6 ? lt / .6 : lt > 3.2 ? Math.max(0, (4.2 - lt)) : 1);
+  // E: cuánto dura la portada del título (se acorta si la primera línea se canta antes).
+  if (lt < E){
+    const fi = Math.min(.6, E * .25), fo = Math.min(1, E * .3);
+    card = Math.max(1e-3, lt < fi ? lt / fi : lt > E - fo ? Math.max(0, (E - lt) / fo) : 1);
     const ly = L.lyr, size = ly.size * 1.35;
     cx.globalAlpha = card; cx.textAlign = "center";
     setFont(size); cx.shadowColor = p.a; cx.shadowBlur = size * .5; cx.fillStyle = "#fff";
@@ -817,7 +846,7 @@ function drawTitle(lt, L, W, H){
     }
   } else {
     const pad = L.U * .05, s = L.U * .024;
-    cx.globalAlpha = Math.min(1, (lt - 4.2) / .8) * .85; cx.textAlign = "left";
+    cx.globalAlpha = Math.min(1, (lt - E) / .8) * .85; cx.textAlign = "left";
     cx.font = `700 ${Math.round(s)}px ${fontStack("Unbounded")}`; cx.fillStyle = "#fff"; cx.shadowColor = p.a; cx.shadowBlur = s * .6;
     if ("letterSpacing" in cx) cx.letterSpacing = Math.round(s * .15) + "px";
     const label = [artist.toUpperCase(), title].filter(Boolean).join("  ·  ");
@@ -840,7 +869,8 @@ function renderInner(t){
   if (S.viz === "circle") drawViz(W, H, L, lv);
   drawCoverArt(L, lv, lt, d);
   if (S.viz !== "circle") drawViz(W, H, L, lv);
-  const card = drawTitle(lt, L, W, H);
+  const first = $("#showLyr").checked ? LINES.find(l => l.end > s) : null;
+  const card = drawTitle(lt, L, W, H, first ? Math.max(1.5, Math.min(4.2, first.t - s - .25)) : 4.2);
   if (card === 0){ cx.save(); cx.globalAlpha = 1; drawLyrics(t, L, lv); cx.restore(); }
 }
 
@@ -870,7 +900,7 @@ function applySize(){
   if (cv.width !== w || cv.height !== h){ cv.width = w; cv.height = h; }
 }
 function refresh(){
-  applySize(); LINES = lyricLines();
+  applySize(); LINES = lyricLines(); saveLyrics();
   const { s, d } = clip(); if (S.pos < s || S.pos > s + d) S.pos = s;
   const f = fmt();
   $("#fullIn").disabled = !!f.max;
@@ -880,7 +910,7 @@ function refresh(){
   const pills = [
     [cv.width + "×" + cv.height, false],
     ["Video de " + mmss(d) + (f.max ? " (" + d.toFixed(0) + " s)" : ""), false],
-    [S.audio ? (f.noAudio ? "Audio solo para el visualizador" : "Con audio") : "Sin audio", !!S.audio && !f.noAudio],
+    [S.audio ? (f.noAudio ? "Audio solo para el visualizador" : S.voice === "off" && S.audio.inst ? "Música sin voz" : S.voice === "guide" && S.audio.inst ? "Música con voz guía" : "Con audio") : "Sin audio", !!S.audio && !f.noAudio],
     [LINES.length + " líneas de letra" + (rawLines().some(l => l.t !== null) ? " sincronizadas" : ""), rawLines().some(l => l.t !== null)],
     [S.images.length + (S.images.length === 1 ? " imagen" : " imágenes"), S.images.length > 0]
   ];
@@ -901,7 +931,7 @@ chips("#fmtChips", "fmt", () => {
 chips("#palChips", "pal"); chips("#compChips", "comp"); chips("#vizChips", "viz");
 $("#quality").addEventListener("change", e => { S.quality = +e.target.value; refresh(); });
 $("#fontIn").addEventListener("change", e => { S.font = e.target.value; document.fonts && document.fonts.load(`${fontWeight(S.font)} 64px "${S.font}"`); });
-["#startIn", "#lenIn", "#fullIn", "#titleIn", "#artistIn", "#showLyr", "#karaoke", "#showTitle"].forEach(id => $(id).addEventListener("input", refresh));
+["#startIn", "#lenIn", "#fullIn", "#titleIn", "#artistIn", "#showLyr", "#karaoke", "#showTitle", "#lyrStart"].forEach(id => $(id).addEventListener("input", refresh));
 $("#fullIn").addEventListener("change", refresh);
 try { const o = localStorage.getItem("ehxm-lyr-off"); if (o !== null) $("#lyrOff").value = o; } catch (_) {}
 function showOff(){ const v = parseFloat($("#lyrOff").value) || 0; $("#lyrOffLbl").textContent = (v > 0 ? "+" : "") + v.toFixed(1).replace(".", ",") + " s"; }
@@ -931,7 +961,7 @@ $("#syncBtn").addEventListener("click", () => {
   syncLines = rawLines().map(l => ({ text:l.text, t:null }));
   if (!syncLines.length){ setStatus("Escribe o pega la letra antes de marcar tiempos.", "warn"); return; }
   syncIdx = 0; S.syncing = true; $("#syncBox").hidden = false; showSync();
-  startPlayback(0, S.audio.dur);
+  startPlayback(0, S.audio.dur, { orig:true });   // para marcar hay que oír la voz
   $("#syncTap").focus();
 });
 function showSync(){
@@ -1054,7 +1084,11 @@ $("#dlBtn").addEventListener("click", () => {
   $("#dlHint").textContent = "Guardado como " + file.name + " en la carpeta Descargas (Mis archivos > Descargas).";
 });
 
-window.STUDIO = { S, $, decodeVideo, drawThumbs, refresh, mmss };
+// Para ai.js: decodificar audio y volver a sonar con la voz elegida sin perder la posición.
+function decodeAudio(buf){ ensureCtx(); return new Promise((res, rej) => { const p = actx.decodeAudioData(buf, res, rej); if (p && p.catch) p.catch(rej); }); }
+function makeBuffer(ch, len, rate){ ensureCtx(); return actx.createBuffer(ch, len, rate); }
+function replay(){ if (S.playing && !S.recording && !S.syncing){ const t = now(), { s, d } = clip(); startPlayback(t, s + d); } }
+window.STUDIO = { S, $, decodeVideo, drawThumbs, refresh, mmss, EXAMPLE, decodeAudio, makeBuffer, replay };
 /* ---------- Inicio ---------- */
 if (document.fonts){ Promise.all(['700 64px "Unbounded"', '800 64px "Unbounded"', '400 64px "Bebas Neue"', 'italic 700 64px "Playfair Display"', '600 64px "Sora"'].map(f => document.fonts.load(f).catch(() => {}))); }
 refresh();
