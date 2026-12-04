@@ -391,7 +391,9 @@ $("#autoLyr").addEventListener("click", async () => {
     const lyrFrom = parseMs($("#lyrStart") && $("#lyrStart").value);
     let vad = null;
     if (!sepFail) { try { say("Paso 2 de 2: midiendo dónde suena tu voz…"); vad = a.vad || (a.vad = vadFrom(a.voc || await getBuf(voice))); } catch (e) { console.warn("vad", e); } }
-    const chunks = ((res.data && res.data.chunks) || []).filter(c => !c.timestamp || c.timestamp[0] == null || (c.timestamp[0] >= lyrFrom - 0.05 && voicedAt(vad, c.timestamp[0], c.timestamp[1] != null ? c.timestamp[1] : c.timestamp[0] + 0.4)));
+    // No se borra nada aquí por estar en silencio: la IA suele poner las primeras líneas antes de tiempo
+    // cuando hay introducción. Se corrigen más abajo, moviéndolas a donde suena la voz.
+    const chunks = ((res.data && res.data.chunks) || []).filter(c => !c.timestamp || c.timestamp[0] == null || c.timestamp[0] >= lyrFrom - 0.05);
     const mine = pastedLines();
     if (mine) {
       const heard = heardWords(chunks);
@@ -407,7 +409,17 @@ $("#autoLyr").addEventListener("click", async () => {
     const lines = chunks.length ? toLrc(chunks).split("\n").filter(l => !GHOST.test(l.replace(/^\[[^\]]*\]\s*/, "").trim())) : [];
     const realWords = lines.reduce((n, l) => n + l.replace(/^\[[^\]]*\]\s*/, "").split(/\s+/).filter(Boolean).length, 0);
     if (realWords < 4) throw { msg: "vacío" };
-    $("#lyrics").value = lines.join("\n"); zeroOffset();
+    // La letra que escribió la IA se vuelve a pegar a la voz: las líneas con tiempo adelantado
+    // (típico con introducción) pasan a donde de verdad suena la voz, sin perder ninguna.
+    let out = lines.join("\n");
+    if (vad) {
+      try {
+        const text = lines.map(l => l.replace(/^\[[^\]]*\]\s*/, "").trim()).filter(Boolean);
+        const r = alignLines(text, heardWords(chunks), { vad, from: lyrFrom });
+        if (r.matched >= Math.max(1, text.length * 0.25)) out = r.lrc;
+      } catch (e) { console.warn("realinear", e); }
+    }
+    $("#lyrics").value = out; zeroOffset();
     $("#lyrEx").hidden = true;
     addSpend(0.02);
     refresh();
