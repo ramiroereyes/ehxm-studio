@@ -162,10 +162,10 @@ body{margin:0}img{max-width:100%}
         <label class="f" for="lyrLang">Idioma de la canción
           <select id="lyrLang"><option value="">Que lo detecte solo</option><option value="es">Español</option><option value="en">Inglés</option><option value="pt">Portugués</option></select>
         </label>
-        <label class="f" for="lyrStart">La voz empieza en (m:ss)
+        <label class="f" for="lyrStart">La letra empieza en (m:ss)
           <input type="text" id="lyrStart" placeholder="Automático" inputmode="numeric" autocomplete="off">
         </label>
-        <p class="hint" style="margin-top:-6px">Opcional. Si la canción tiene una introducción sin voz y la letra sale antes de tiempo, escribe cuándo empieza a cantarse (por ejemplo <code>0:20</code>) y toca otra vez <b>Sacar letra del audio</b>.</p>
+        <p class="hint" style="margin-top:-6px">Opcional. Si la canción empieza con una introducción, aunque tenga voces sin letra (coros, "oh", tarareo), escribe cuándo se canta la primera línea de tu letra (por ejemplo <code>0:20</code>) y toca otra vez <b>Sacar letra del audio</b>. Antes de ese momento no sale letra.</p>
         <div class="row">
           <button class="btn big" id="autoLyr">Sacar letra del audio</button>
           <button class="btn" id="syncBtn">Marcar tiempos</button>
@@ -317,11 +317,43 @@ const S = {
 const EXAMPLE = "[Verso]\nLuces de neón en la ventana\nla ciudad respira lento\ntu nombre baila en mi garganta\ny se lo lleva el viento\n\n[Coro]\nBailo solo bajo el cielo rosa\nla noche me da la razón\nsi me buscas, estoy en la costa\ncon el cian en el corazón";
 $("#lyrics").value = EXAMPLE;
 // La letra se guarda en el teléfono: al recargar la página no vuelve al ejemplo.
-try { const s = localStorage.getItem("ehxm-lyrics"); if (s && s.trim() && s.trim() !== EXAMPLE.trim()) { $("#lyrics").value = s; $("#lyrEx").hidden = true; } } catch (_) {}
-function saveLyrics(){ try { const v = $("#lyrics").value; if (v.trim() !== EXAMPLE.trim()) localStorage.setItem("ehxm-lyrics", v); } catch (_) {} }
+// Una letra por canción: al recargar no se pierde, y al cargar otra canción no se queda la de la anterior.
+let lyrSong = null;   // canción a la que pertenece lo que hay en el cuadro (null: pegada antes de cargar la canción)
+const songKey = a => a ? (a.name || "") + "|" + (a.dur || 0).toFixed(1) : null;
+function lyrStore(){ try { return JSON.parse(localStorage.getItem("ehxm-lyrics-songs") || "{}") || {}; } catch (_) { return {}; } }
+function lyrStoreSet(key, text){
+  try { const m = lyrStore(); delete m[key]; m[key] = text; const ks = Object.keys(m); while (ks.length > 30) delete m[ks.shift()]; localStorage.setItem("ehxm-lyrics-songs", JSON.stringify(m)); } catch (_) {}
+}
+try {
+  const raw = localStorage.getItem("ehxm-lyrics");
+  if (raw) {
+    let o = null; try { o = JSON.parse(raw); } catch (_) {}
+    if (!o || typeof o !== "object") o = { song: "antes", text: raw };   // guardada con la versión anterior: no se sabe de qué canción era
+    if (o.text && o.text.trim() && o.text.trim() !== EXAMPLE.trim()) { $("#lyrics").value = o.text; $("#lyrEx").hidden = true; lyrSong = o.song === undefined ? "antes" : o.song; }
+  }
+} catch (_) {}
+function saveLyrics(){
+  try {
+    const v = $("#lyrics").value; if (v.trim() === EXAMPLE.trim()) return;
+    if (S.audio) lyrSong = songKey(S.audio);
+    localStorage.setItem("ehxm-lyrics", JSON.stringify({ song: lyrSong, text: v }));
+    if (lyrSong && lyrSong !== "antes") lyrStoreSet(lyrSong, v);
+  } catch (_) {}
+}
+// Al cargar una canción: si el cuadro tiene la letra de otra canción, esa se guarda y se pone la de esta (o se vacía).
+function lyricsForSong(a){
+  const key = songKey(a), cur = $("#lyrics").value;
+  if (lyrSong === null || lyrSong === key || cur.trim() === EXAMPLE.trim()) { lyrSong = key; return; }
+  if (cur.trim() && lyrSong !== "antes") lyrStoreSet(lyrSong, cur);
+  const saved = lyrStore()[key];
+  $("#lyrics").value = saved || ""; $("#lyrEx").hidden = true; lyrSong = key;
+  const st = $("#autoStatus");
+  st.textContent = saved ? "Puse la letra que tenías guardada para esta canción." : "Canción nueva: el cuadro de letra quedó vacío para que no se mezcle con la letra de otra canción. Pega la letra de esta, o toca Sacar letra del audio y la IA la escribe.";
+  st.className = "status " + (saved ? "ok" : "warn");
+}
 try { const v = localStorage.getItem("ehxm-lyr-pos"); if (v != null) $("#lyrPos").value = v; } catch (_) {}
 $("#lyrPos").addEventListener("change", () => { try { localStorage.setItem("ehxm-lyr-pos", $("#lyrPos").value); } catch (_) {} refresh(); });
-$("#lyrics").addEventListener("input", () => { $("#lyrEx").hidden = true; refresh(); }, { once:false });
+$("#lyrics").addEventListener("input", () => { $("#lyrEx").hidden = true; if (!S.audio) lyrSong = null; refresh(); }, { once:false });
 
 /* ---------- Audio ---------- */
 let actx = null, analyser, monitor, recDest, src = null, vsrc = null;
@@ -356,6 +388,7 @@ $("#audioIn").addEventListener("change", async e => {
     stopPlayback();
     S.audio = { buffer:ab, name:f.name, dur:ab.duration, file:f };
     $("#audioInfo").textContent = "Duración " + mmss(ab.duration) + ". Listo.";
+    lyricsForSong(S.audio);
     // Canción nueva: vuelve la voz original y la letra sin mover (el ajuste de la canción anterior no sirve para esta).
     S.voice = "orig"; $("#voiceSel").value = "orig"; $("#voiceStatus").textContent = ""; $("#lyrStart").value = "";
     if ((parseFloat($("#lyrOff").value) || 0) !== 0){ $("#lyrOff").value = "0"; $("#lyrOff").dispatchEvent(new Event("input")); }
