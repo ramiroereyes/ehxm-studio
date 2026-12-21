@@ -120,7 +120,7 @@ body{margin:0}img{max-width:100%}
         <h2><b>4</b> Exportar</h2>
         <button class="btn big" id="recBtn">Grabar video</button>
         <div class="bar" id="recBar" hidden><i id="recFill"></i></div>
-        <p class="status" id="recStatus">El video se arma cuadro a cuadro y sale en MP4 con la duración correcta. Deja la pantalla encendida mientras graba.</p>
+        <p class="status" id="recStatus">La grabación tarda lo mismo que dura el video. Mantén esta pestaña visible mientras graba.</p>
         <div class="result" id="result" hidden>
           <video id="outVideo" controls playsinline></video>
           <div class="row" style="margin-top:10px">
@@ -293,6 +293,7 @@ body{margin:0}img{max-width:100%}
 </div>
 
 <script src="/mp4-muxer.js"></script>
+<script src="/mp4fix.js"></script>
 <script>
 (() => {
 "use strict";
@@ -1109,15 +1110,12 @@ $("#recBtn").addEventListener("click", async () => {
   if (S.syncing){ try { endSync(); } catch (_) { S.syncing = false; } }
   recBusy = true; setStatus("Preparando la grabación…", "warn");
   try {
-    // Primero cuadro a cuadro (MP4 con la duración bien escrita). Si el teléfono no puede, se graba en tiempo real como antes.
-    let why = "";
-    try { if (await exportFrames()) return; why = "Este teléfono no tiene el codificador de video necesario, así que grabo en tiempo real. "; }
-    catch (err){
-      if (err && err.cancelled){ setStatus("Grabación detenida.", "warn"); return; }
-      console.warn("exportFrames", err);
-      why = "La exportación cuadro a cuadro falló (" + ((err && err.message) || err) + "), así que grabo en tiempo real. ";
-    }
-    await startRecording(why);
+    // Grabación en tiempo real, rápida como siempre; al terminar se arregla la duración del MP4 (mp4fix.js).
+    // Solo si el navegador no puede grabar así, se arma cuadro a cuadro (más lento).
+    if (window.MediaRecorder && cv.captureStream){ await startRecording(); return; }
+    try { if (await exportFrames()) return; }
+    catch (err){ if (err && err.cancelled){ setStatus("Grabación detenida.", "warn"); return; } throw err; }
+    setStatus("Este navegador no puede grabar video. Usa Chrome actualizado.", "bad");
   }
   catch (err){ S.recording = false; setStatus("No se pudo grabar: " + ((err && err.message) || err) + ". Manda una foto de este mensaje.", "bad"); }
   finally { recBusy = false; }
@@ -1317,9 +1315,14 @@ async function startRecording(why = ""){
   } catch (err){ setStatus("No se pudo iniciar la grabación en este navegador.", "bad"); return; }
   chunks = []; recFmt = { name:f.name, mime:(mime || "video/webm").split(";")[0] };
   rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-  rec.onstop = () => {
+  rec.onstop = async () => {
     vs.getVideoTracks().forEach(t => t.stop());
     outBlob = new Blob(chunks, { type:recFmt.mime });
+    // El navegador deja mal la duración en el MP4 (algunas apps creen que dura 3 s). Se arregla aquí, sin volver a codificar.
+    if (outExt === "mp4" && window.fixMp4Duration){
+      setStatus("Arreglando la duración del video…", "warn");
+      try { outBlob = await window.fixMp4Duration(outBlob); } catch (err){ console.warn("mp4fix", err); }
+    }
     const v = $("#outVideo"); if (v.src) URL.revokeObjectURL(v.src); v.src = URL.createObjectURL(outBlob);
     $("#result").hidden = false; $("#dlHint").textContent = "";
     const mb = (outBlob.size / 1048576).toFixed(1);
