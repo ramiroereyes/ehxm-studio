@@ -120,7 +120,7 @@ body{margin:0}img{max-width:100%}
         <h2><b>4</b> Exportar</h2>
         <button class="btn big" id="recBtn">Grabar video</button>
         <div class="bar" id="recBar" hidden><i id="recFill"></i></div>
-        <p class="status" id="recStatus">La grabación tarda lo mismo que dura el video. Mantén esta pestaña visible mientras graba.</p>
+        <p class="status" id="recStatus">El video se arma cuadro a cuadro y sale en MP4 con la duración correcta. Deja la pantalla encendida mientras graba.</p>
         <div class="result" id="result" hidden>
           <video id="outVideo" controls playsinline></video>
           <div class="row" style="margin-top:10px">
@@ -292,6 +292,7 @@ body{margin:0}img{max-width:100%}
   </div>
 </div>
 
+<script src="/mp4-muxer.js"></script>
 <script>
 (() => {
 "use strict";
@@ -311,7 +312,7 @@ const PAL = {
 
 const S = {
   fmt:"yt", quality:1080, pal:"er", comp:"full", viz:"bars", font:"Unbounded",
-  audio:null, images:[], pos:0, playing:false, recording:false, syncing:false, voice:"orig"
+  audio:null, images:[], pos:0, playing:false, recording:false, syncing:false, voice:"orig", offline:false
 };
 
 const EXAMPLE = "[Verso]\nLuces de neón en la ventana\nla ciudad respira lento\ntu nombre baila en mi garganta\ny se lo lleva el viento\n\n[Coro]\nBailo solo bajo el cielo rosa\nla noche me da la razón\nsi me buscas, estoy en la costa\ncon el cian en el corazón";
@@ -454,11 +455,18 @@ async function decodeVideo(f){
   return { bmp:v, video:true, blur, thumb:th.toDataURL("image/jpeg", .8), name:f.name || "clip" };
 }
 const usedVideos = new Set();
+const pendingSeeks = [];
 function frame(im, localT){
   if (!im.video) return im.bmp;
   const v = im.bmp, dur = v.duration || 0; usedVideos.add(v);
   if (!dur || !isFinite(dur)) return v;
   const exp = localT % dur;
+  if (S.offline){
+    // Exportación cuadro a cuadro: el clip se coloca en el instante exacto antes de dibujar.
+    if (!v.paused) v.pause();
+    if (Math.abs(v.currentTime - exp) > .02) pendingSeeks.push([v, exp]);
+    return v;
+  }
   if (S.playing){
     if (v.paused){ try { v.currentTime = exp; } catch (_) {} const p = v.play(); p && p.catch && p.catch(() => {}); }
     else if (Math.abs(v.currentTime - exp) > .45 && Math.abs(v.currentTime - exp) < dur - .45 && !v.seeking){ try { v.currentTime = exp; } catch (_) {} }
@@ -617,7 +625,9 @@ function drawCover(img, x, y, w, h, zoom = 1, dx = 0, dy = 0){
 }
 
 function audioLevels(t){
-  if (S.audio && S.playing){
+  if (S.offline && fft.chans){
+    // freq y wave ya vienen calculados del audio para este cuadro (offlineLevels).
+  } else if (S.audio && S.playing){
     analyser.getByteFrequencyData(freq); analyser.getByteTimeDomainData(wave);
   } else {
     // Pulso simulado (ritmo de reparto ~95 bpm) para la vista previa sin audio.
@@ -633,6 +643,51 @@ function audioLevels(t){
   let b = 0; for (let i = 1; i < 10; i++) b += freq[i]; b /= 9 * 255;
   let m = 0; for (let i = 10; i < 120; i++) m += freq[i]; m /= 110 * 255;
   return { bass:b, mid:m };
+}
+
+/* Análisis del audio sin reproducirlo (para exportar): una FFT de 2048 por cuadro, con la misma escala que el AnalyserNode. */
+const FFT_N = 2048;
+const fft = { re:new Float32Array(FFT_N), im:new Float32Array(FFT_N), win:new Float32Array(FFT_N), rev:new Uint16Array(FFT_N), cos:new Float32Array(FFT_N / 2), sin:new Float32Array(FFT_N / 2), smooth:new Float32Array(FFT_N / 2), ready:false, chans:null, rate:0, from:0 };
+function fftInit(chans, rate, from){
+  if (!fft.ready){
+    const bits = Math.log2(FFT_N);
+    for (let i = 0; i < FFT_N; i++){
+      let r = 0; for (let b = 0; b < bits; b++) r = (r << 1) | ((i >> b) & 1);
+      fft.rev[i] = r;
+      fft.win[i] = .42 - .5 * Math.cos(2 * Math.PI * i / FFT_N) + .08 * Math.cos(4 * Math.PI * i / FFT_N);
+    }
+    for (let k = 0; k < FFT_N / 2; k++){ fft.cos[k] = Math.cos(2 * Math.PI * k / FFT_N); fft.sin[k] = Math.sin(2 * Math.PI * k / FFT_N); }
+    fft.ready = true;
+  }
+  fft.smooth.fill(0); fft.chans = chans; fft.rate = rate; fft.from = from;
+}
+function offlineLevels(t){
+  const ch = fft.chans; if (!ch) return;
+  const len = ch[0].length, nc = ch.length, st = Math.round((t - fft.from) * fft.rate) - FFT_N;
+  const { re, im, win, rev } = fft;
+  for (let i = 0; i < FFT_N; i++){
+    const idx = st + i; let x = 0;
+    if (idx >= 0 && idx < len){ for (let c = 0; c < nc; c++) x += ch[c][idx]; x /= nc; }
+    wave[i] = Math.max(0, Math.min(255, 128 + x * 128));
+    re[rev[i]] = x * win[i]; im[rev[i]] = 0;
+  }
+  for (let size = 2; size <= FFT_N; size <<= 1){
+    const half = size >> 1, step = FFT_N / size;
+    for (let i = 0; i < FFT_N; i += size){
+      for (let j = 0, k = 0; j < half; j++, k += step){
+        const a = i + j, b = a + half;
+        const tr = re[b] * fft.cos[k] + im[b] * fft.sin[k], ti = im[b] * fft.cos[k] - re[b] * fft.sin[k];
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+      }
+    }
+  }
+  const tau = .61, sm = fft.smooth;
+  for (let k = 0; k < FFT_N / 2; k++){
+    const mag = Math.hypot(re[k], im[k]) / FFT_N;
+    sm[k] = tau * sm[k] + (1 - tau) * mag;
+    const db = 20 * Math.log10(sm[k] + 1e-12);
+    freq[k] = Math.max(0, Math.min(255, (db + 100) * 255 / 70));
+  }
 }
 
 function layout(W, H){
@@ -910,6 +965,13 @@ function renderInner(t){
 /* ---------- Bucle ---------- */
 function loop(){
   const { s, d } = clip();
+  if (S.offline){
+    // Mientras se exporta cuadro a cuadro, el lienzo lo dibuja el exportador.
+    $("#timeLbl").textContent = mmss(S.pos - s) + " / " + mmss(d);
+    $("#recFill").style.width = Math.min(100, (S.pos - s) / d * 100) + "%";
+    if (!scrubbing) $("#scrub").value = Math.round(((S.pos - s) / d) * 1000) || 0;
+    requestAnimationFrame(loop); return;
+  }
   let t = now();
   if (S.playing && clock && t >= clock.until){
     if (S.recording) finishRecording();
@@ -933,6 +995,7 @@ function applySize(){
   if (cv.width !== w || cv.height !== h){ cv.width = w; cv.height = h; }
 }
 function refresh(){
+  if (S.offline){ saveLyrics(); return; }
   applySize(); LINES = lyricLines(); saveLyrics();
   const { s, d } = clip(); if (S.pos < s || S.pos > s + d) S.pos = s;
   const f = fmt();
@@ -962,7 +1025,7 @@ chips("#fmtChips", "fmt", () => {
   else { $("#showLyr").checked = true; }
 });
 chips("#palChips", "pal"); chips("#compChips", "comp"); chips("#vizChips", "viz");
-$("#quality").addEventListener("change", e => { S.quality = +e.target.value; refresh(); });
+$("#quality").addEventListener("change", e => { if (S.recording){ e.target.value = String(S.quality); return; } S.quality = +e.target.value; refresh(); });
 $("#fontIn").addEventListener("change", e => { S.font = e.target.value; document.fonts && document.fonts.load(`${fontWeight(S.font)} 64px "${S.font}"`); });
 ["#startIn", "#lenIn", "#fullIn", "#titleIn", "#artistIn", "#showLyr", "#karaoke", "#showTitle", "#lyrStart"].forEach(id => $(id).addEventListener("input", refresh));
 $("#fullIn").addEventListener("change", refresh);
@@ -1041,15 +1104,203 @@ function pickMime(){
 function within(pr, ms){ return Promise.race([Promise.resolve(pr).catch(() => {}), new Promise(r => setTimeout(r, ms))]); }
 let recBusy = false;
 $("#recBtn").addEventListener("click", async () => {
-  if (S.recording){ finishRecording(true); return; }
+  if (S.recording){ if (job) job.cancel = true; else finishRecording(true); return; }
   if (recBusy) return;
   if (S.syncing){ try { endSync(); } catch (_) { S.syncing = false; } }
   recBusy = true; setStatus("Preparando la grabación…", "warn");
-  try { await startRecording(); }
+  try {
+    // Primero cuadro a cuadro (MP4 con la duración bien escrita). Si el teléfono no puede, se graba en tiempo real como antes.
+    let why = "";
+    try { if (await exportFrames()) return; why = "Este teléfono no tiene el codificador de video necesario, así que grabo en tiempo real. "; }
+    catch (err){
+      if (err && err.cancelled){ setStatus("Grabación detenida.", "warn"); return; }
+      console.warn("exportFrames", err);
+      why = "La exportación cuadro a cuadro falló (" + ((err && err.message) || err) + "), así que grabo en tiempo real. ";
+    }
+    await startRecording(why);
+  }
   catch (err){ S.recording = false; setStatus("No se pudo grabar: " + ((err && err.message) || err) + ". Manda una foto de este mensaje.", "bad"); }
   finally { recBusy = false; }
 });
-async function startRecording(){
+
+/* ---------- Exportación cuadro a cuadro (WebCodecs + MP4) ----------
+   MediaRecorder escribe mal la duración del archivo y algunas apps cortan el video.
+   Aquí cada cuadro se dibuja y se codifica uno por uno, y el MP4 sale con su duración exacta. */
+const FPS = 30;
+let job = null;
+function yieldUI(){ return new Promise(r => { const ch = new MessageChannel(); ch.port1.onmessage = () => { ch.port1.close(); r(); }; ch.port2.postMessage(0); }); }
+function drain(enc, max){
+  if (enc.encodeQueueSize <= max) return Promise.resolve();
+  const hasDQ = "ondequeue" in enc;
+  return new Promise(r => {
+    let done = false, tm = 0;
+    const check = () => {
+      if (done) return;
+      if (enc.encodeQueueSize <= max || enc.state !== "configured"){ done = true; clearTimeout(tm); if (hasDQ) enc.removeEventListener("dequeue", check); r(); return; }
+      if (!hasDQ) yieldUI().then(check);
+    };
+    if (hasDQ){ enc.addEventListener("dequeue", check); tm = setTimeout(function again(){ check(); if (!done) tm = setTimeout(again, 500); }, 500); }
+    else yieldUI().then(check);
+  });
+}
+function seekVideo(v, x){
+  return new Promise(res => {
+    let done = false;
+    const fin = () => { if (done) return; done = true; v.removeEventListener("seeked", fin); res(); };
+    v.addEventListener("seeked", fin);
+    try { v.currentTime = x; } catch (_) { fin(); }
+    setTimeout(fin, 2500);
+  });
+}
+async function pickVideoCfg(w, h){
+  const bitrate = w * h > 1.5e6 ? 7e6 : 4e6;
+  for (const codec of ["avc1.640028", "avc1.4d0028", "avc1.420028", "avc1.640033"]){
+    for (const hw of ["prefer-hardware", "no-preference"]){
+      const cfg = { codec, width:w, height:h, bitrate, framerate:FPS, hardwareAcceleration:hw, avc:{ format:"avc" } };
+      try { const r = await VideoEncoder.isConfigSupported(cfg); if (r && r.supported) return cfg; } catch (_) {}
+    }
+  }
+  return null;
+}
+async function pickAudioCfg(buf){
+  if (!("AudioEncoder" in window) || !("AudioData" in window)) return null;
+  const ch = Math.min(2, buf.numberOfChannels), rates = [...new Set([buf.sampleRate, 48000, 44100])];
+  const tries = rates.map(sr => ["mp4a.40.2", "aac", sr]);
+  tries.push(["opus", "opus", 48000]);
+  for (const [codec, mux, sampleRate] of tries){
+    const cfg = { codec, sampleRate, numberOfChannels:ch, bitrate:192000 };
+    try { const r = await AudioEncoder.isConfigSupported(cfg); if (r && r.supported) return { cfg, mux }; } catch (_) {}
+  }
+  return null;
+}
+// El audio del video con la voz elegida (con voz, voz guía baja o sin voz), igual que al reproducir.
+async function exportMix(s, d, rate, ch){
+  const a = S.audio, kara = S.voice !== "orig" && a.inst, guide = kara && S.voice === "guide" && a.voc;
+  const main = kara ? a.inst : a.buffer;
+  if (!guide && rate === main.sampleRate && s === 0 && Math.abs(d - main.duration) < 1e-3 && main.numberOfChannels === ch){
+    return Array.from({ length:ch }, (_, c) => main.getChannelData(c));
+  }
+  const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const oc = new OAC(ch, Math.max(1, Math.ceil(d * rate)), rate);
+  const s1 = oc.createBufferSource(); s1.buffer = main; s1.connect(oc.destination); s1.start(0, s, d);
+  if (guide){ const g = oc.createGain(); g.gain.value = .3; const s2 = oc.createBufferSource(); s2.buffer = a.voc; s2.connect(g); g.connect(oc.destination); s2.start(0, s, d); }
+  const out = await oc.startRendering();
+  return Array.from({ length:ch }, (_, c) => out.getChannelData(c));
+}
+function showOut(blob, note, cls){
+  outBlob = blob;
+  const v = $("#outVideo"); if (v.src) URL.revokeObjectURL(v.src); v.src = URL.createObjectURL(outBlob);
+  $("#result").hidden = false; $("#dlHint").textContent = "";
+  setStatus(note, cls); try { v.scrollIntoView({ behavior:"smooth", block:"center" }); } catch (_) {}
+}
+async function exportFrames(){
+  if (!("VideoEncoder" in window) || !("VideoFrame" in window) || !window.Mp4Muxer) return false;
+  if (document.fonts) await within(Promise.all([document.fonts.load(`${fontWeight(S.font)} 64px "${S.font}"`), document.fonts.load('700 40px "Unbounded"')]), 2000);
+  applySize(); LINES = lyricLines();
+  const f = fmt(), { s, d } = clip(), W = cv.width, H = cv.height;
+  const withAudio = !!S.audio && !f.noAudio;
+  const vCfg = await pickVideoCfg(W, H); if (!vCfg) return false;
+  const aSel = withAudio ? await pickAudioCfg(S.audio.buffer) : null;
+  if (withAudio && !aSel) return false;
+
+  stopPlayback();
+  job = { cancel:false };
+  S.recording = true; S.offline = true; S.pos = s; $("#result").hidden = true;
+  $("#recBtn").textContent = "Detener grabación"; $("#recBtn").classList.add("stop"); $("#recBar").hidden = false; $("#recFill").style.width = "0%";
+  setStatus("Preparando el audio…", "warn");
+  let wake = null; try { wake = await within(navigator.wakeLock && navigator.wakeLock.request("screen"), 1500) || null; } catch (_) { wake = null; }
+  let ve = null, ae = null, encErr = null;
+  try {
+    // Salida: el archivo se guarda en trozos para no llenar la memoria del teléfono.
+    let head = null, end = 0, pend = [], pendBytes = 0, badWrite = false;
+    const parts = [];
+    const target = new Mp4Muxer.StreamTarget({ onData:(data, pos) => {
+      if (pos === end){
+        if (!head) head = data; else { pend.push(data); pendBytes += data.byteLength; }
+        end += data.byteLength;
+        if (pendBytes > 24 * 1048576){ parts.push(new Blob(pend)); pend = []; pendBytes = 0; }
+      } else if (head && pos + data.byteLength <= head.byteLength){ head.set(data, pos); }
+      else badWrite = true;
+    } });
+    const rate = aSel ? aSel.cfg.sampleRate : S.audio ? S.audio.buffer.sampleRate : 0;
+    const nch = aSel ? aSel.cfg.numberOfChannels : S.audio ? Math.min(2, S.audio.buffer.numberOfChannels) : 0;
+    const muxer = new Mp4Muxer.Muxer({
+      target,
+      video:{ codec:"avc", width:W, height:H, frameRate:FPS },
+      audio: aSel ? { codec:aSel.mux, numberOfChannels:nch, sampleRate:rate } : undefined,
+      fastStart:false,
+      firstTimestampBehavior:"offset"
+    });
+    ve = new VideoEncoder({ output:(chunk, meta) => muxer.addVideoChunk(chunk, meta), error:e => { encErr = e; } });
+    ve.configure(vCfg);
+    if (aSel){
+      ae = new AudioEncoder({ output:(chunk, meta) => muxer.addAudioChunk(chunk, meta), error:e => { encErr = e; } });
+      ae.configure(aSel.cfg);
+    }
+    // Una sola mezcla sirve para el sonido del video y para el visualizador.
+    const pcm = S.audio ? await exportMix(s, d, rate, nch) : null;
+    fftInit(pcm, rate, s);
+    const aLen = pcm ? pcm[0].length : 0; let aPos = 0;
+    const feedAudio = upTo => {
+      if (!ae) return;
+      const stop = Math.min(aLen, Math.ceil(upTo * rate));
+      while (aPos < stop){
+        const n = Math.min(4096, stop - aPos), data = new Float32Array(n * nch);
+        for (let c = 0; c < nch; c++) data.set(pcm[c].subarray(aPos, aPos + n), c * n);
+        const ad = new AudioData({ format:"f32-planar", sampleRate:rate, numberOfFrames:n, numberOfChannels:nch, timestamp:Math.round(aPos / rate * 1e6), data });
+        ae.encode(ad); ad.close(); aPos += n;
+      }
+    };
+
+    const N = Math.max(1, Math.round(d * FPS)), hasVideo = S.images.some(im => im.video), t0 = performance.now();
+    setStatus(`Grabando ${mmss(d)} cuadro a cuadro…`, "warn");
+    for (let i = 0; i < N; i++){
+      if (job.cancel){ const e = new Error("cancel"); e.cancelled = true; throw e; }
+      if (encErr) throw encErr;
+      const t = s + i / FPS;
+      feedAudio((i + 1) / FPS + .5);
+      offlineLevels(t);
+      if (hasVideo){
+        pendingSeeks.length = 0; render(t);
+        if (pendingSeeks.length) await Promise.all(pendingSeeks.map(([v, x]) => seekVideo(v, x)));
+      }
+      render(t);
+      const vf = new VideoFrame(cv, { timestamp:Math.round(i * 1e6 / FPS), duration:Math.round(1e6 / FPS) });
+      ve.encode(vf, { keyFrame:i % (FPS * 2) === 0 });
+      vf.close();
+      S.pos = t;
+      await drain(ve, 4);
+      if (ae) await drain(ae, 24);
+      if (i % 15 === 0){
+        const el = (performance.now() - t0) / 1000, left = i > 30 ? el / i * (N - i) : 0;
+        setStatus(`Grabando… ${Math.round(i / N * 100)} %` + (left ? ` · faltan unos ${mmss(left + 1)}` : "") + ". Deja la pantalla encendida.", "warn");
+        await yieldUI();
+      }
+    }
+    feedAudio(Infinity);
+    setStatus("Cerrando el archivo…", "warn");
+    await ve.flush(); if (ae) await ae.flush();
+    if (encErr) throw encErr;
+    muxer.finalize();
+    ve.close(); ve = null; if (ae){ ae.close(); ae = null; }
+    if (badWrite || !head) throw new Error("escritura del MP4");
+    outExt = "mp4"; recFmt = { name:f.name, mime:"video/mp4" };
+    const blob = new Blob([head, ...parts, ...pend], { type:"video/mp4" });
+    let note = `Video listo: MP4 de ${mmss(d)}, ${(blob.size / 1048576).toFixed(1)} MB.`;
+    if (aSel && aSel.mux === "opus") note += " El audio va en Opus: YouTube y Android lo leen.";
+    showOut(blob, note, "ok");
+    return true;
+  } finally {
+    try { ve && ve.state !== "closed" && ve.close(); } catch (_) {}
+    try { ae && ae.state !== "closed" && ae.close(); } catch (_) {}
+    try { wake && wake.release && wake.release(); } catch (_) {}
+    fft.chans = null; S.offline = false; S.recording = false; job = null;
+    $("#recBtn").textContent = "Grabar video"; $("#recBtn").classList.remove("stop"); $("#recBar").hidden = true;
+    S.pos = clip().s; refresh();
+  }
+}
+
+async function startRecording(why = ""){
   if (!window.MediaRecorder || !cv.captureStream){ setStatus("Este navegador no puede grabar video. Usa Chrome o Edge en una computadora.", "bad"); return; }
   if (document.fonts) await within(Promise.all([document.fonts.load(`${fontWeight(S.font)} 64px "${S.font}"`), document.fonts.load('700 40px "Unbounded"')]), 2000);
   applySize();
@@ -1078,12 +1329,12 @@ async function startRecording(){
   };
   S.recording = true; $("#result").hidden = true;
   $("#recBtn").textContent = "Detener grabación"; $("#recBtn").classList.add("stop"); $("#recBar").hidden = false; $("#recFill").style.width = "0%";
-  setStatus(`Grabando ${mmss(d)} en tiempo real. No cambies de pestaña ni minimices la ventana.`, "warn");
+  setStatus(why + `Grabando ${mmss(d)} en tiempo real. No cambies de pestaña ni minimices la ventana.`, "warn");
   S.pos = s; rec.start(1000);
   startPlayback(s, s + d, { mute:!$("#listen").checked });
 }
 function finishRecording(cancel){
-  if (!S.recording) return;
+  if (!S.recording || S.offline) return;
   S.recording = false; stopPlayback();
   setTimeout(() => { try { rec.state !== "inactive" && rec.stop(); } catch (_) {} }, 250);
   $("#recBtn").textContent = "Grabar video"; $("#recBtn").classList.remove("stop"); $("#recBar").hidden = true;
@@ -1092,7 +1343,7 @@ function finishRecording(cancel){
   S.pos = clip().s;
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && S.recording) setStatus("Cambiaste de pestaña durante la grabación: el video puede salir entrecortado. Vuelve a grabar con esta pestaña visible.", "bad");
+  if (document.hidden && S.recording && !S.offline) setStatus("Cambiaste de pestaña durante la grabación: el video puede salir entrecortado. Vuelve a grabar con esta pestaña visible.", "bad");
 });
 
 function slug(s){ return (s || "video").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "video"; }
