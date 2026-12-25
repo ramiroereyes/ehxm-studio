@@ -433,6 +433,7 @@ function isVideo(f){ return /^video\//.test(f.type) || /\.(mp4|mov|webm|m4v|3gp)
 function loadVideo(url){
   return new Promise((res, rej) => {
     const v = document.createElement("video");
+    v.crossOrigin = "anonymous"; // sin esto algunos teléfonos marcan el clip como ajeno y el navegador no deja grabar
     v.muted = true; v.defaultMuted = true; v.loop = true; v.playsInline = true; v.setAttribute("playsinline", ""); v.setAttribute("muted", ""); v.preload = "auto";
     const to = setTimeout(() => rej(new Error("timeout")), 20000);
     v.onloadeddata = () => { clearTimeout(to); res(v); };
@@ -440,10 +441,41 @@ function loadVideo(url){
     v.src = url; vidBox.append(v); v.load();
   });
 }
+// El clip se copia a la memoria: el permiso del teléfono sobre el archivo original puede caducar.
+async function memCopy(f){
+  if (f.size > 300 * 1048576) return f;
+  try { const b = await f.arrayBuffer(); if (b.byteLength) return new Blob([b], { type:f.type || "video/mp4" }); } catch (_) {}
+  return f;
+}
+async function openVideo(f){
+  const url = URL.createObjectURL(f);
+  try { return await loadVideo(url); }
+  catch (_) { URL.revokeObjectURL(url); return await loadVideo(await readDataURL(f)); }
+}
+// ¿Deja el navegador leer lo que se dibuja con esta fuente? Si no, tampoco dejará grabar.
+function isClean(source){
+  const c = document.createElement("canvas"); c.width = c.height = 2;
+  const g = c.getContext("2d", { willReadFrequently:true });
+  try { g.drawImage(source, 0, 0, 2, 2); g.getImageData(0, 0, 1, 1); return true; }
+  catch (e) { return !(e && e.name === "SecurityError"); }
+}
+// Vuelve a abrir los clips que ensucian el lienzo y borra la marca que dejaron en él.
+async function cleanSources(){
+  for (const im of S.images){
+    if (isClean(im.bmp)) continue;
+    let v = null;
+    if (im.video && im.data) try { v = await openVideo(im.data); } catch (_) {}
+    if (!v || !isClean(v)){
+      if (v) v.remove();
+      const e = new Error(`el navegador no deja grabar «${im.name}». Quítalo en el paso 1 y vuelve a subirlo`); e.blocked = true; throw e;
+    }
+    const old = im.bmp; im.bmp = v; usedVideos.delete(old);
+    try { old.pause(); old.remove(); } catch (_) {}
+  }
+  if (!isClean(cv)) cv.width = cv.width;
+}
 async function decodeVideo(f){
-  let v;
-  try { v = await loadVideo(URL.createObjectURL(f)); }
-  catch (_) { v = await loadVideo(await readDataURL(f)); }
+  const data = await memCopy(f), v = await openVideo(data);
   try { await v.play(); v.pause(); } catch (_) {}
   const vw = v.videoWidth, vh = v.videoHeight; if (!vw || !vh) throw new Error("size");
   const blur = document.createElement("canvas"); const kb = 48 / Math.max(vw, vh);
@@ -452,7 +484,7 @@ async function decodeVideo(f){
   const th = document.createElement("canvas"); const kt = 128 / Math.min(vw, vh);
   th.width = Math.round(vw * kt); th.height = Math.round(vh * kt);
   th.getContext("2d").drawImage(v, 0, 0, th.width, th.height);
-  return { bmp:v, video:true, blur, thumb:th.toDataURL("image/jpeg", .8), name:f.name || "clip" };
+  return { bmp:v, video:true, data, blur, thumb:th.toDataURL("image/jpeg", .8), name:f.name || "clip" };
 }
 const usedVideos = new Set();
 const pendingSeeks = [];
@@ -1111,12 +1143,15 @@ $("#recBtn").addEventListener("click", async () => {
   try {
     // Primero cuadro a cuadro (MP4 con la duración bien escrita). Si el teléfono no puede, se graba en tiempo real como antes.
     let why = "";
-    try { if (await exportFrames()) return; why = "Este teléfono no tiene el codificador de video necesario, así que grabo en tiempo real. "; }
+    await cleanSources();
+    try { if (await exportSafe()) return; why = "Este teléfono no tiene el codificador de video necesario, así que grabo en tiempo real. "; }
     catch (err){
       if (err && err.cancelled){ setStatus("Grabación detenida.", "warn"); return; }
+      if (err && err.blocked) throw err;
       console.warn("exportFrames", err);
       why = "La exportación cuadro a cuadro falló (" + ((err && err.message) || err) + "), así que grabo en tiempo real. ";
     }
+    await cleanSources();
     await startRecording(why);
   }
   catch (err){ S.recording = false; setStatus("No se pudo grabar: " + ((err && err.message) || err) + ". Manda una foto de este mensaje.", "bad"); }
@@ -1192,6 +1227,14 @@ function showOut(blob, note, cls){
   const v = $("#outVideo"); if (v.src) URL.revokeObjectURL(v.src); v.src = URL.createObjectURL(outBlob);
   $("#result").hidden = false; $("#dlHint").textContent = "";
   setStatus(note, cls); try { v.scrollIntoView({ behavior:"smooth", block:"center" }); } catch (_) {}
+}
+// Si un clip ensucia el lienzo a mitad de camino, se repara y se intenta una vez más.
+async function exportSafe(){
+  try { return await exportFrames(); }
+  catch (err){
+    if (!err || err.name !== "SecurityError") throw err;
+    await cleanSources(); return await exportFrames();
+  }
 }
 async function exportFrames(){
   if (!("VideoEncoder" in window) || !("VideoFrame" in window) || !window.Mp4Muxer) return false;
